@@ -16,6 +16,7 @@ uv run --with pyinstaller pyinstaller --noconfirm --clean --windowed --name BotS
     --add-data "plugin\prebuilt;plugin\prebuilt" `
     --add-data "plugin\install_plugin.ps1;plugin" `
     --add-data "README.md;." `
+    --add-data "bot\assets;bot\assets" `
     scripts\launch.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller a echoue" }
 
