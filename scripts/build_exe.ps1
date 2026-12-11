@@ -5,6 +5,10 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
 uv sync
+# version affichée dans le titre de la fenêtre : on voit tout de suite si l'exe est à jour
+$commit = (git rev-parse --short HEAD) 2>$null
+if (-not $commit) { $commit = "inconnue" }
+"VERSION = `"$commit du $(Get-Date -Format 'dd/MM HH:mm')`"" | Out-File -Encoding utf8 bot\_build.py
 uv run --with pyinstaller pyinstaller --noconfirm --clean --windowed --name BotSSBU `
     --collect-data customtkinter `
     --collect-binaries vgamepad --collect-data vgamepad `

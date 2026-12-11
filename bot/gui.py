@@ -76,7 +76,11 @@ class App(ctk.CTk):
         super().__init__()
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
-        self.title("Bot SSBU - Ryujinx")
+        try:
+            from ._build import VERSION
+        except ImportError:
+            VERSION = "dev"
+        self.title(f"Bot SSBU - Ryujinx  (version {VERSION})")
         self.geometry("600x700")
         self.minsize(560, 640)
 
