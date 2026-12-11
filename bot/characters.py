@@ -35,6 +35,9 @@ NAMES = {
 EXCELLENT_RECOVERY = {6, 12, 13, 14, 17, 25, 29, 30, 31, 33, 34, 45, 48, 51, 54, 55, 65, 70, 28,
                       41, 84, 93}
 POOR_RECOVERY = {11, 18, 24, 26, 27, 52, 60, 61, 62, 67, 68, 71, 75, 85, 92, 2, 23, 46}
+# Spécial côté qui fait avancer en l'air : sert à revenir de loin horizontalement.
+# Fox, Pikachu, Luigi, Captain Falcon, Falco, Ike, Diddy Kong, Sonic, Wolf, Little Mac, Pichu, Joker, Steve
+SIDE_B_RECOVERY = {7, 8, 9, 11, 20, 35, 39, 41, 47, 52, 19, 82, 88}
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class CharacterProfile:
     kind: int
     name: str
     recovery: float   # multiplicateur de portée du haut+B
+    side_b: bool = False   # le spécial côté aide à revenir horizontalement
 
 
 def profile(kind: int) -> CharacterProfile:
@@ -51,4 +55,4 @@ def profile(kind: int) -> CharacterProfile:
         rec = 0.7
     else:
         rec = 1.0
-    return CharacterProfile(kind, NAMES.get(kind, f"Perso #{kind}"), rec)
+    return CharacterProfile(kind, NAMES.get(kind, f"Perso #{kind}"), rec, kind in SIDE_B_RECOVERY)

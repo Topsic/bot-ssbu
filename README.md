@@ -12,7 +12,9 @@ Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hit
   - **Coaching adaptatif** : il ajuste son niveau en continu pour rester *juste un peu* meilleur que toi, et **apprend ce qui marche contre toi** pendant que tu joues. Il retient tout d'une session à l'autre.
   - **6 niveaux fixes**, de Débutant à Parfait.
 - **Entraînements ciblés** : remontée (il t'éjecte et garde le rebord), bouclier et parade (il attaque sans arrêt), punition (il fait exprès des attaques risquées).
-- **4 styles** : Équilibré, Agressif, Défensif, Piégeur.
+- **5 styles** : Équilibré, Agressif, Défensif, Piégeur, et **Fou** (dash dance, RAR, double nair, up smash annulé par saut, dair en fast fall, nargue).
+- **Intouchable** : les coups et les chopes traversent le bot (option du plugin, `Ctrl+Maj+I`).
+- **Reconnaît tous les états du jeu** : invincibilité (il attend qu'elle finisse au lieu de frapper dans le vide), étourdi, enterré, gelé, endormi, avalé, tenu (il martèle pour se libérer, ou te met un smash chargé si c'est toi).
 - **Il connaît les 89 combattants**, avec la qualité de remontée de chacun, et **s'adapte à n'importe quelle map** : il apprend les bords, le sol et les plateformes en quelques secondes.
 - **Il chambre** : t-bag et nargue quand il te prend une vie (désactivable).
 - **Bilan de fin de match** : dégâts, techs ratés, roulades, et tes habitudes repérées, avec des **conseils pour progresser**.
@@ -122,7 +124,13 @@ Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames d
 | `Ctrl+Maj+H` | Human-Like |
 | `Ctrl+Maj+A` | Coaching adaptatif |
 | `Ctrl+Maj+P` | Pause / reprise du bot |
-| `Ctrl+Maj+O` | Afficher / cacher l'overlay |
+| `Ctrl+Maj+O` | Afficher / cacher la barre de contrôle par-dessus le jeu |
+| `Ctrl+Maj+S` | Démarrer / arrêter le bot |
+| `Ctrl+Maj+I` | Intouchable oui / non |
+
+La barre (overlay) a ses propres boutons : ▶/■ démarrer-arrêter, changer de mode, Intouchable. Elle se déplace à la souris.
+
+> Ferme **Ryujinx avant** le bot : fermer le bot débranche sa manette virtuelle, ce qui peut faire planter Ryujinx 1.4.
 
 ## Dépannage
 

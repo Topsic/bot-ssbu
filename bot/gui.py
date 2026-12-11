@@ -27,19 +27,34 @@ def _inverse(d: Dict) -> Dict:
 
 
 class Overlay(ctk.CTkToplevel):
-    """Bandeau semi-transparent toujours au premier plan (déplaçable à la souris)."""
+    """Barre de contrôle par-dessus le jeu : état + démarrer/arrêter + mode + intouchable.
+    S'ouvre / se ferme avec Ctrl+Maj+O, se déplace en la faisant glisser."""
 
-    def __init__(self, master) -> None:
-        super().__init__(master)
+    def __init__(self, app: "App") -> None:
+        super().__init__(app)
+        self.app = app
         self.overrideredirect(True)
         self.attributes("-topmost", True)
-        self.attributes("-alpha", 0.85)
-        self.geometry(f"+{self.winfo_screenwidth() // 2 - 230}+8")
-        self.label = ctk.CTkLabel(self, text="", font=("Segoe UI", 15, "bold"), padx=14, pady=6,
-                                  fg_color="#111111", corner_radius=10)
-        self.label.pack()
-        self.label.bind("<ButtonPress-1>", self._grab)
-        self.label.bind("<B1-Motion>", self._drag)
+        self.attributes("-alpha", 0.9)
+        self.configure(fg_color="#111111")
+        self.geometry(f"+{self.winfo_screenwidth() // 2 - 330}+8")
+        bar = ctk.CTkFrame(self, fg_color="#111111", corner_radius=10)
+        bar.pack(padx=4, pady=4)
+        self.run_btn = ctk.CTkButton(bar, text="▶", width=44, height=32, font=("Segoe UI", 16, "bold"),
+                                     fg_color=GREEN, hover_color="#27ae60", command=app._toggle_run)
+        self.run_btn.pack(side="left", padx=(4, 2))
+        self.mode_btn = ctk.CTkButton(bar, text="", width=120, height=32, command=app._cycle_mode)
+        self.mode_btn.pack(side="left", padx=2)
+        self.ghost_btn = ctk.CTkButton(bar, text="Intouchable", width=96, height=32,
+                                       command=lambda: app._set("intangible", not app.settings.intangible))
+        self.ghost_btn.pack(side="left", padx=2)
+        self.label = ctk.CTkLabel(bar, text="", font=("Segoe UI", 14, "bold"), padx=10)
+        self.label.pack(side="left")
+        ctk.CTkButton(bar, text="✕", width=28, height=32, fg_color="#333333",
+                      command=app._toggle_overlay).pack(side="left", padx=(2, 4))
+        for w in (bar, self.label):
+            w.bind("<ButtonPress-1>", self._grab)
+            w.bind("<B1-Motion>", self._drag)
         self._off = (0, 0)
 
     def _grab(self, e) -> None:
@@ -48,8 +63,12 @@ class Overlay(ctk.CTkToplevel):
     def _drag(self, e) -> None:
         self.geometry(f"+{e.x_root - self._off[0]}+{e.y_root - self._off[1]}")
 
-    def show(self, text: str) -> None:
+    def show(self, text: str, running: bool, mode: str, ghost: bool) -> None:
         self.label.configure(text=text)
+        self.run_btn.configure(text="■" if running else "▶", fg_color=RED if running else GREEN,
+                               hover_color="#c0392b" if running else "#27ae60")
+        self.mode_btn.configure(text=mode)
+        self.ghost_btn.configure(fg_color=GREEN if ghost else "#333333")
 
 
 class App(ctk.CTk):
@@ -66,6 +85,7 @@ class App(ctk.CTk):
         self.runner = BotRunner(self.settings, self.gamepad, on_report=self._report_ready)
         self.hotkeys = GlobalHotkeys() if self.settings.hotkeys else None
         self.overlay: Overlay | None = None
+        self._overlay_visible = self.settings.overlay
         self._report_pending: str | None = None
         self._failed_checks: list = []
         self._next_check = time.monotonic() + 10
@@ -299,7 +319,9 @@ class App(ctk.CTk):
                 self._set("intangible", not self.settings.intangible)
                 self._intangible_var.set(self.settings.intangible)
             elif event == "overlay":
-                self._set("overlay", not self.settings.overlay)
+                self._toggle_overlay()
+            elif event == "startstop":
+                self._toggle_run()
             elif event.startswith("level:"):
                 self.settings.mode = "niveau"
                 self._set("level", event.split(":")[1])
@@ -353,8 +375,18 @@ class App(ctk.CTk):
         self._update_overlay(st)
         self.after(100, self._tick)
 
+    def _toggle_overlay(self) -> None:
+        self._overlay_visible = not self._overlay_visible
+        self._set("overlay", self._overlay_visible)
+
+    def _cycle_mode(self) -> None:
+        keys = list(MODES)
+        nxt = keys[(keys.index(self.settings.mode) + 1) % len(keys)] if self.settings.mode in keys else keys[0]
+        self._set("mode", nxt)
+        self.mode_row.menu.set(MODES[nxt])
+
     def _update_overlay(self, st) -> None:
-        want = self.settings.overlay and st.running
+        want = self._overlay_visible
         if want and self.overlay is None:
             self.overlay = Overlay(self)
         elif not want and self.overlay is not None:
@@ -367,9 +399,13 @@ class App(ctk.CTk):
                 text = (f"🤖 {st.level_label}  ·  {st.doing}  ·  "
                         f"bot {st.bot_percent:.0f}% {'●' * st.bot_stocks}  vs  toi {st.opp_percent:.0f}% "
                         f"{'●' * st.opp_stocks}")
+            elif not st.running:
+                text = "Bot arrêté - ▶ pour démarrer (Ctrl+Maj+S)"
             else:
-                text = f"🤖 {st.message}"
-            self.overlay.show(text)
+                text = f"{st.message}"
+            short = {"god": "God Mode", "humain": "Human-Like", "coaching": "Coaching",
+                     "niveau": "Niveau", "entrainement": "Entraînement"}.get(self.settings.mode, "Mode")
+            self.overlay.show(text, st.running, short, self.settings.intangible)
 
     def _on_ui_error(self, exc_type, exc, tb) -> None:
         """Une erreur dans un bouton ne ferme pas la fenêtre : on la note et on la montre."""
@@ -383,6 +419,14 @@ class App(ctk.CTk):
                    f"{user_dir() / ERRORS_FILE}")
 
     def _close(self) -> None:
+        from tkinter import messagebox
+        from .checks import ryujinx_exe
+        if ryujinx_exe() and not messagebox.askyesno(
+                "Fermer le bot ?",
+                "Ryujinx est ouvert. Fermer le bot débranche sa manette virtuelle, "
+                "ce qui peut faire planter Ryujinx 1.4.\n\nFerme plutôt Ryujinx d'abord.\n\n"
+                "Fermer le bot quand même ?"):
+            return
         self.runner.stop()
         if self.hotkeys:
             self.hotkeys.close()

@@ -93,16 +93,23 @@ def dtilt(d: float) -> Action:
                                     (NEUTRAL, 2)))
 
 
-def fsmash(d: float) -> Action:
-    return Action("smash avant", _seq((Pad(cx=d), 3), (NEUTRAL, 2)), interruptible=False)
+# Smash : stick « claqué » à fond + A dans la même frame (marche quel que soit le réglage du stick C).
+# Garder A enfoncé charge le smash (jusqu'à ~60 frames dans le jeu).
+def fsmash(d: float, charge: int = 0) -> Action:
+    return Action("smash avant" + (" chargé" if charge else ""),
+                  _seq((NEUTRAL, 1), (Pad(lx=d, a=True), 2 + charge), (NEUTRAL, 2)), interruptible=False)
 
 
-def usmash() -> Action:
-    return Action("smash haut", _seq((Pad(cy=1.0), 3), (NEUTRAL, 2)), interruptible=False)
+def usmash(charge: int = 0) -> Action:
+    # vers le haut, le stick ferait sauter (saut au stick) : on passe par le stick C, A tenu pour charger
+    return Action("smash haut" + (" chargé" if charge else ""),
+                  _seq((Pad(cy=1.0), 3), (Pad(cy=1.0, a=bool(charge)), charge), (NEUTRAL, 2)),
+                  interruptible=False)
 
 
-def dsmash() -> Action:
-    return Action("smash bas", _seq((Pad(cy=-1.0), 3), (NEUTRAL, 2)), interruptible=False)
+def dsmash(charge: int = 0) -> Action:
+    return Action("smash bas" + (" chargé" if charge else ""),
+                  _seq((NEUTRAL, 1), (Pad(ly=-1.0, a=True), 2 + charge), (NEUTRAL, 2)), interruptible=False)
 
 
 def dash_attack(d: float, run: int = 5) -> Action:
@@ -161,8 +168,18 @@ def air_attack(kind: str, d: float, facing: float = 1.0) -> Action:
 
 
 # --- spéciaux / remontée --------------------------------------------------------
-def up_b(d: float) -> Action:
-    return Action("remontée (haut+B)", _seq((Pad(lx=0.45 * d, ly=1.0, b=True), 2), (Pad(lx=d), 10)),
+def up_b(d: float, angle: float = 0.45) -> Action:
+    """angle : part horizontale du stick (0 = tout droit vers le haut, 1 = presque à l'horizontale).
+    Beaucoup de haut+B s'orientent (Fox, Pikachu, Mewtwo, Sheik...) : on vise le rebord."""
+    angle = max(0.0, min(1.0, angle))
+    return Action("remontée (haut+B)",
+                  _seq((Pad(lx=angle * d, ly=1.0, b=True), 2), (Pad(lx=d, ly=1.0 - 0.7 * angle), 6),
+                       (Pad(lx=d), 6)),
+                  interruptible=False)
+
+
+def side_b_recovery(d: float) -> Action:
+    return Action("remontée (spécial côté)", _seq((Pad(lx=d, b=True), 2), (Pad(lx=d), 12)),
                   interruptible=False)
 
 

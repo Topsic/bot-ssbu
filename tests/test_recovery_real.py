@@ -161,3 +161,52 @@ def test_fou_style_uses_flashy_moves():
     for i in range(1500):
         calm.step(st(Fighter(x=rng.uniform(-40, 40)), Fighter(x=rng.uniform(-60, 60)), 200 + i))
         assert not (calm.action and calm.action.name in flashy - {"nargue"})
+
+
+# --- invincibilité et étourdissements ----------------------------------------
+@pytest.mark.parametrize("status", [S.BURY, S.ICE, S.DAMAGE_SLEEP, S.DAMAGE_SONG, S.FURAFURA])
+def test_charged_smash_on_long_stun(status):
+    brain = Brain(PERFECT, seed=2)
+    learn_stage(brain, -70, 70, 0)
+    names = []
+    for i in range(30):
+        brain.step(st(Fighter(x=0), Fighter(x=9, status=status, percent=80), 200 + i))
+        if brain.action:
+            names.append(brain.action.name)
+    assert any("chargé" in n for n in names), names
+
+
+def test_does_not_attack_an_invincible_opponent():
+    brain = Brain(PERFECT, seed=2)
+    learn_stage(brain, -70, 70, 0)
+    for i in range(40):
+        pad = brain.step(st(Fighter(x=0), Fighter(x=8, status=S.WAIT, invincible=True), 200 + i))
+        assert not (pad.a or pad.grab or pad.cx or pad.cy), brain.doing
+
+
+@pytest.mark.parametrize("status", [S.BURY, S.SWALLOWED, S.CATCHED_GANON, S.DAMAGE_SLEEP, S.ICE])
+def test_bot_mashes_out_of_every_stun(status):
+    brain = Brain(PERFECT, seed=2)
+    pads = [brain.step(st(Fighter(x=0, status=status), Fighter(x=10), i)) for i in range(6)]
+    assert sum(1 for p in pads if p.a or p.b or p.jump or abs(p.lx) > 0.5) >= 3
+
+
+@pytest.mark.parametrize("kind", [7, 52, 41])        # Fox, Little Mac, Sonic
+def test_far_horizontal_recovery_uses_side_b(kind):
+    brain = Brain(PERFECT, seed=4)
+    learn_stage(brain, -70, 70, 0)
+    names = []
+    for i in range(60):
+        bot = Fighter(x=150 - i * 0.8, y=5, vy=-0.3, grounded=False, kind=kind, jumps_left=0,
+                      up_b_available=True, status=S.FALL)
+        brain.step(st(bot, Fighter(x=0), 300 + i))
+        if brain.action:
+            names.append(brain.action.name)
+    assert "remontée (spécial côté)" in names
+
+
+def test_angled_up_b_points_at_the_ledge():
+    from bot import actions as A
+    flat = A.up_b(1.0, 0.9).frames[0]
+    steep = A.up_b(1.0, 0.1).frames[0]
+    assert flat.lx > steep.lx and flat.b and steep.b

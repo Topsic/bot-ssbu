@@ -122,6 +122,7 @@ class Brain:
         self._celebrate_until = 0
         self._last_opp_stocks: Optional[int] = None
         self._recovery_plan: Optional[str] = None
+        self._side_b_used = False
         self._trap_gap: Optional[int] = None
 
     def set_level(self, level: Difficulty) -> None:
@@ -243,6 +244,11 @@ class Brain:
 
         # 2. finir une action non annulable... sauf si le jeu ne l'a pas encore engagée
         #    (ex : les frames de relâchement après un coup) et qu'une attaque arrive
+        # hors de la scène, seule une action de remontée (ou un aérien d'edgeguard) a le droit de continuer
+        if (self.action and not self.action.done and self.stage.offstage(bot)
+                and not self.action.name.startswith(("remontée", "double saut", "esquive", "saut",
+                                                     "nair", "fair", "bair", "uair", "dair"))):
+            self.action = None
         if self.action and not self.action.done and not self.action.interruptible:
             committed = (self.action.index < 2 or bot.on_ledge or self.stage.offstage(bot)
                          or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1))
@@ -251,6 +257,9 @@ class Brain:
                 if pad is not None:
                     return pad
             return self.action.next_pad()
+
+        if bot.grounded or bot.on_ledge:
+            self._side_b_used = False     # le spécial côté redevient disponible
 
         # 3. rebord
         if bot.on_ledge or bot.status in S.LEDGE:
@@ -404,7 +413,8 @@ class Brain:
                 self._recovery_plan = "haut"        # l'adversaire garde le rebord : on passe par-dessus
             else:
                 self._recovery_plan = "rebord"
-        target_y = self.stage.floor + {"rebord": 0.0, "haut": 25.0, "bas": -12.0}[self._recovery_plan]
+        # le rebord s'attrape un peu sous le niveau du sol : on vise là, pas le dessus de la scène
+        target_y = self.stage.floor + {"rebord": -6.0, "haut": 25.0, "bas": -14.0}[self._recovery_plan]
 
         dx = abs(bot.x - ledge_x)
         below = target_y - bot.y                  # > 0 : on est sous la cible
@@ -422,13 +432,21 @@ class Brain:
             if not clumsy or self.rng.random() < 0.5:
                 return self._start(A.double_jump(toward))
 
+        # loin à l'horizontale mais pas trop bas : spécial côté (Fox, Falco, Luigi, Little Mac...)
+        if (self.char.side_b and not self._side_b_used and dx > 45
+                and -35 < below < 25 and (bot.jumps_left == 0 or dx > 80)):
+            self._side_b_used = True
+            return self._start(A.side_b_recovery(toward))
+
         # haut+B quand le rebord est à portée (portée selon le perso)
         reach = UP_B_RANGE * self.char.recovery * (1.4 if clumsy else 1.0)
         if self._recovery_plan == "bas":
             reach *= 0.8                          # on attend plus tard, plus près
         if bot.up_b_available and (dist < reach or (bot.jumps_left == 0 and below > 15)):
             if bot.jumps_left == 0 or below > 10 or clumsy:
-                return self._start(A.up_b(toward))
+                # orienté vers le rebord : plus on est loin à côté, plus on part en diagonale
+                angle = dx / max(1.0, dx + max(0.0, below))
+                return self._start(A.up_b(toward, 0.25 + 0.6 * angle))
 
         # dernier recours : esquive aérienne vers le rebord
         if bot.jumps_left == 0 and not bot.up_b_available and bot.airdodge_available and dist < 25:
@@ -497,7 +515,7 @@ class Brain:
         if bot.shield_hp < 12:
             return self._start(A.roll(away) if not self.stage.near_edge(bot.x + away * 25, 0)
                                else A.spot_dodge())
-        if lv.parry and bot.shielding and t is not None and t <= 2:
+        if lv.parry and bot.shielding and t is not None and t <= 3:
             return self._start(A.parry())
         self.doing = "bouclier"
         return Pad(shield=True)
@@ -535,7 +553,13 @@ class Brain:
             return self._start(A.throw(0.0, 1.0))        # projection haut -> combo
         return self._start(A.throw(0.0, -1.0) if self.rng.random() < 0.5 else A.throw(bot.facing, 0.0))
 
+    def _opp_untouchable(self, opp: Fighter) -> bool:
+        """Invincible (réapparition, rebord, esquive, tech...) : frapper maintenant ne sert à rien."""
+        return opp.invincible or opp.status in S.INTANGIBLE_PHASES and opp.frames_left_in_move > 2
+
     def _opp_open(self, opp: Fighter) -> bool:
+        if opp.invincible and opp.status not in S.LONG_STUN:
+            return False
         if opp.status in S.VULNERABLE:
             return True
         if opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox:
@@ -552,10 +576,22 @@ class Brain:
             return None
         if not self._roll("punish", lv.punish_chance, hash((opp.status, self.tick // 60))):
             return None
+        if opp.status in S.LONG_STUN and bot.grounded and opp.grounded:
+            dx = opp.x - bot.x
+            if abs(dx) > 13:
+                run = int(max(1, min(14, (abs(dx) - 9) / RUN_SPEED)))
+                return self._start(A.dash(sign(dx), run))
+            self.doing = "smash chargé sur un adversaire étourdi"
+            charge = 20 if opp.status in (S.BURY, S.BURY_WAIT, S.ICE, S.LAY_DOWN) else 35
+            return self._start(A.fsmash(sign(dx), charge) if abs(opp.y - bot.y) < 6 else A.usmash(charge))
         return self._attack(bot, opp, punish=True)
 
     def _attack(self, bot: Fighter, opp: Fighter, punish: bool) -> Optional[Pad]:
         """Choisit le meilleur coup pour toucher l'adversaire depuis la position actuelle."""
+        if opp.in_hitstun or opp.status in S.TUMBLE:
+            # combo : on vise la position de l'adversaire dans ~6 frames (le temps que le coup sorte)
+            ahead = 6.0
+            opp = replace(opp, x=opp.x + opp.vx * ahead, y=max(self.stage.floor, opp.y + opp.vy * ahead))
         dx = opp.x - bot.x
         adx = abs(dx)
         dy = opp.y - bot.y
@@ -670,6 +706,12 @@ class Brain:
 
         if self.rng.random() < lv.mistake_rate:
             return self._start(self._random_action(bot, d))
+
+        if self._opp_untouchable(opp) and adx < 40:
+            # il est invincible : on se place juste hors de portée et on attend la fin
+            self.doing = "attend la fin de son invincibilité"
+            return self._start(A.dash(-d, 3) if adx < 18 and not self.stage.near_edge(bot.x - d * 15, 0)
+                               else A.idle(3))
 
         # sur une plateforme alors que l'adversaire est en bas : on traverse
         if self.stage.on_platform(bot) and dy < -6 and adx < 35:
