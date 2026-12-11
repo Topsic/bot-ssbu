@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 import random
-from collections import deque
+from collections import Counter, deque
 from dataclasses import replace
 from typing import Callable, Deque, Dict, Optional, Tuple
 
@@ -30,6 +30,7 @@ from . import actions as A
 from . import constants as S
 from .attackbook import AttackBook
 from . import hitcheck as hc
+from .journal import MatchJournal
 STEVE = 88       # Steve / Alex / Zombie / Enderman
 BLOCK_RESERVE = 3   # Steve garde toujours de quoi poser 3 blocs pour remonter
 DEFAULT_STARTUP = {m: r.startup + (3 if m in ("nair", "fair", "bair", "uair", "dair") else 0)
@@ -100,6 +101,9 @@ class Brain:
         self.level = level
         self.attacks = attacks if attacks is not None else AttackBook()   # toutes les attaques déjà vues
         self.habit_seed: dict = {}
+        self.memory_loader = None      # (perso du bot, perso adverse) -> ce que la base sait du matchup
+        self.kill_memory: Counter = Counter()
+        self.careful_recovery = False  # il rate souvent ses remontées avec ce perso : plus prudent
         self.intangible = intangible   # les coups le traversent : inutile de se défendre
         self.rng = random.Random(seed)
         self.style = style if style in STYLES else "equilibre"
@@ -116,6 +120,8 @@ class Brain:
         self.punish_tbag = getattr(self, "punish_tbag", True)
         self._squats: Deque[int] = deque(maxlen=8)
         self.hits = hc.HitTracker()      # chaque coup lancé : touché ou raté ?
+        self.new_journal()
+        self._memory_key: Optional[Tuple[int, int]] = None
         self.last_hit: Optional[Tuple[str, bool]] = None
         self._opp_was_squatting = False
         self._rage_end_stocks = 0
@@ -179,7 +185,43 @@ class Brain:
     def _start(self, action: Action) -> Pad:
         self.action = action
         self.doing = action.name
+        self.journal.recovery_tool(action.name)
         return action.next_pad()
+
+    # ------------------------------------------------------------------ mémoire des matchs passés
+    def new_journal(self) -> None:
+        """Nouveau journal de match (l'ancien est enregistré dans la base par le runner)."""
+        self.journal = MatchJournal()
+        self._last_landed = ""
+        if self.learner is not None:
+            self.learner.log = self.journal.trials
+
+    def _load_memory(self, bot_kind: int, opp_kind: int) -> None:
+        """Au premier frame d'un matchup : ce que la base sait de ces deux persos."""
+        key = (bot_kind, opp_kind)
+        if key == self._memory_key or self.memory_loader is None:
+            return
+        self._memory_key = key
+        try:
+            mem = self.memory_loader(bot_kind, opp_kind) or {}
+        except Exception:
+            return
+        self.kill_memory = Counter(mem.get("killers", {}))
+        self.careful_recovery = bool(mem.get("careful", False))
+        habits = mem.get("habits")
+        if habits:
+            self.habit_seed = habits
+            for cat, attr in (("rebord", "ledge"), ("defense", "defense")):
+                counter = getattr(self.profile, attr)
+                counter.clear()
+                counter.update(habits.get(cat, {}))
+
+    def _kill_bonus(self, move: str) -> float:
+        """Coups qui ont déjà tué dans ce matchup : préférés quand l'adversaire est à % de kill."""
+        total = sum(self.kill_memory.values())
+        if total == 0:
+            return 1.0
+        return 1.0 + 1.2 * self.kill_memory.get(move, 0) / total
 
     def _ctx(self, context: str) -> str:
         """Situation + perso adverse : ce qui marche contre Bowser n'est pas ce qui marche contre Fox."""
@@ -253,6 +295,13 @@ class Brain:
         result = self.hits.update(self.tick, real_opp, self.learner)
         if result is not None:
             self.last_hit = result
+            self.journal.move_result(result[0], result[1], self.tick)
+            if result[1]:
+                self._last_landed = result[0]
+        self.journal.frame(self.tick, bot, real_opp, self.stage.offstage(bot), self.doing)
+        if real_opp.stocks < (self._last_opp_stocks or 0) and self._last_landed:
+            self.kill_memory[self._last_landed] += 1        # ce coup vient de prendre une vie
+        self._load_memory(bot.kind, real_opp.kind)
 
         # vie prise à l'adversaire -> moment de chambrer
         if self._last_opp_stocks is not None and real_opp.stocks < self._last_opp_stocks:
@@ -518,6 +567,7 @@ class Brain:
                 self._recovery_plan = "haut"        # l'adversaire garde le rebord : on passe par-dessus
             else:
                 self._recovery_plan = "rebord"
+            self.journal.recovery_start(self.tick, self._recovery_plan, bot.kind)
         # le rebord s'attrape un peu sous le niveau du sol : on vise là, pas le dessus de la scène
         target_y = self.stage.floor + {"rebord": -6.0, "haut": 25.0, "bas": -14.0}[self._recovery_plan]
 
@@ -545,7 +595,7 @@ class Brain:
         # rend son saut et son haut+B : la remontée la plus sûre du jeu.
         # Le bloc refait tout (saut, élytres) : on le pose dès qu'on redescend, sauf si le rebord est
         # déjà à portée de saut. Sans matériaux, on garde saut et élytres pour plus tard.
-        jump_reach = 35.0 * bot.jumps_left
+        jump_reach = 35.0 * bot.jumps_left * (0.6 if self.careful_recovery else 1.0)
         if (steve and self._can_block(bot) and not self._block_used and bot.vy <= 0 and dx > 8
                 and below > -30 and (dx > jump_reach or below > 10)):
             self._block_used = True
@@ -564,7 +614,7 @@ class Brain:
             return self._start(A.side_b_recovery(toward))
 
         # haut+B quand le rebord est à portée (portée selon le perso)
-        reach = UP_B_RANGE * self.char.recovery * (1.4 if clumsy else 1.0)
+        reach = UP_B_RANGE * self.char.recovery * (1.4 if clumsy else 1.0) * (0.85 if self.careful_recovery else 1.0)
         if self._recovery_plan == "bas":
             reach *= 0.8                          # on attend plus tard, plus près
         if bot.up_b_available and (dist < reach or (bot.jumps_left == 0 and below > 15)):
@@ -825,8 +875,9 @@ class Brain:
     def _choose_hit(self, bot: Fighter, opp: Fighter, weights: Dict[str, float], d: float,
                     context: Optional[str] = None) -> Optional[Pad]:
         """Parmi les coups proposés, garde ceux qui VONT toucher, pondérés par leur taux de réussite."""
-        ok = {m: w * (0.3 + self._hit_rate(m, opp)) for m, w in weights.items()
-              if w > 0 and self._connects(bot, opp, m, d)}
+        killing = opp.percent >= self._kill_percent(opp)
+        ok = {m: w * (0.3 + self._hit_rate(m, opp)) * (self._kill_bonus(m) if killing else 1.0)
+              for m, w in weights.items() if w > 0 and self._connects(bot, opp, m, d)}
         if not ok:
             return None
         if context and self.learner is not None and self.drill is None:
@@ -907,6 +958,8 @@ class Brain:
     def _edgeguard(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
         lv = self.level
         chance = 1.0 if self.drill == "remontee" else lv.edgeguard_chance
+        if self.careful_recovery and self.drill is None:
+            chance *= 0.6          # il meurt souvent hors de la scène : il y va moins loin, moins souvent
         if not self._roll("edgeguard", chance, self.tick // 240):
             return None
         side = self.stage.side(opp.x)

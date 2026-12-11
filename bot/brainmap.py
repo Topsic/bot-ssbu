@@ -97,7 +97,16 @@ def collect(db) -> Dict:
 
     habits = {}
     for cat, opt, total in db._read("SELECT categorie, option, total FROM habitudes"):
+        if "|k" in cat:
+            continue                      # habitudes par perso : servent au bot, la page montre l'ensemble
         habits.setdefault(cat, []).append({"option": opt, "total": total})
+
+    # pourquoi il perd ses vies, et ses remontées (les 200 dernières vies, les 200 dernières remontées)
+    causes = {"remontee_ratee": "Remontée ratée", "coupe_hors_scene": "Coupé hors de la scène",
+              "ejecte": "Éjecté par un coup", "autodestruction": "Tombé tout seul"}
+    deaths = [{"option": causes.get(c, c), "total": n} for c, n in db.death_causes("bot").most_common()]
+    rec = db._read("SELECT outils, reussie FROM remontees WHERE reussie IS NOT NULL ORDER BY rowid DESC LIMIT 200")
+    recovery = {"ok": sum(1 for _, ok in rec if ok), "total": len(rec)}
     for v in habits.values():
         v.sort(key=lambda h: -h["total"])
 
@@ -123,6 +132,7 @@ def collect(db) -> Dict:
         c["record"] = vs_you.get(c["name"])
     return {"summary": db.summary(), "chars": sorted(chars.values(), key=lambda c: -c["experience"]),
             "general": general, "habits": habits, "matches": matches,
+            "deaths": deaths, "recovery": recovery,
             "vs_you": sorted(vs_you.values(), key=lambda r: (-r["rate"], -r["played"])),
             "with_bot": sorted(with_bot.values(), key=lambda r: (-r["rate"], -r["played"]))}
 
@@ -339,6 +349,10 @@ tbody tr:hover td { background: var(--panel-2); }
       <div id="general"></div></div>
   </section>
 
+  <section><h2>Pourquoi il perd ses vies</h2>
+    <p class="hint">Enregistré à chaque match. S'il rate souvent ses remontées, il devient plus prudent hors de la scène.</p>
+    <div id="deaths"></div></section>
+
   <section><h2>Tous les matchs</h2><p class="hint">Du plus récent au plus ancien.</p><div id="history"></div></section>
 </div>
 <div class="tip" id="tip" role="tooltip"></div>
@@ -494,6 +508,10 @@ const habNames = { rebord: "Au rebord", defense: "En défense" };
 $("habits").innerHTML = Object.keys(D.habits).length ? Object.keys(D.habits).map(k => `<h3>${habNames[k] || esc(k)}</h3>${countBars(D.habits[k])}`).join("")
   : `<div class="empty">Pas encore assez de matchs pour connaître tes habitudes.</div>`;
 $("general").innerHTML = learnedBlock(D.general, "Rien encore : joue quelques matchs.");
+const R = D.recovery || { ok: 0, total: 0 };
+$("deaths").innerHTML = (D.deaths && D.deaths.length ? countBars(D.deaths)
+  : `<div class="empty">Aucune vie perdue enregistrée pour l'instant.</div>`) +
+  (R.total ? `<p class="hint">Remontées réussies : <b>${R.ok}</b> sur ${R.total} (${Math.round(R.ok / R.total * 100)} %).</p>` : "");
 const res = w => `<span class="res"><span class="sw" style="background:${w === "bot" ? "var(--bot)" : w === "toi" ? "var(--you)" : "var(--neutral)"}"></span>${w === "bot" ? "bot" : w === "toi" ? "toi" : esc(w)}</span>`;
 const histRows = (all) => M.slice().reverse().slice(0, all ? M.length : 15);
 function drawHistory(all) {

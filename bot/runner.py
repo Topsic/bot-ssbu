@@ -29,6 +29,11 @@ from .paths import ATTACKS_FILE, LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_erro
 from .settings import Settings
 from .stats import MatchStats
 
+try:
+    from ._build import VERSION      # écrit par scripts/build_exe.ps1
+except ImportError:
+    VERSION = "dev"
+
 
 @dataclass
 class Status:
@@ -95,6 +100,8 @@ class BotRunner:
             self.attacks = AttackBook.load(user_dir() / ATTACKS_FILE)
         self.brain = Brain(level_for(settings, self.dda.skill), attacks=self.attacks)
         self._seed_habits()
+        if self.db is not None:
+            self.brain.memory_loader = self.db.matchup_memory
         self._adapt_learning()
         self.apply_settings()
         self.stats = MatchStats()
@@ -144,10 +151,12 @@ class BotRunner:
         self.status.running = False
         self.status.message = "Arrêté"
 
-    def _adapt_learning(self) -> None:
+    def _adapt_learning(self, your_char: Optional[str] = None) -> None:
         if self.db is None:
             return
-        results = [r[3] for r in self.db.recent_matches(5)]
+        results = [r[3] for r in self.db.recent_matches(5, your_char)]   # contre CE perso d'abord
+        if len(results) < 3:
+            results = [r[3] for r in self.db.recent_matches(5)]
         self.status.learning_state = self.learner.adapt(results)
 
     def _seed_habits(self) -> None:
@@ -388,14 +397,19 @@ class BotRunner:
             pass
         if self.db is not None:
             try:
-                self.db.add_match(self.stats, report, self.brain.level.label)
+                bot_kind, opp_kind = self.brain.char.kind, self.brain.opp_char.kind
+                match_id = self.db.add_match(self.stats, report, self.brain.level.label, bot_kind, opp_kind,
+                                             VERSION)
+                self.db.add_journal(match_id, self.brain.journal)
                 prof, seed = self.brain.profile, self.brain.habit_seed
-                self.db.add_habits("rebord", prof.ledge - Counter(seed.get("rebord", {})))
-                self.db.add_habits("defense", prof.defense - Counter(seed.get("defense", {})))
+                self.db.add_habits("rebord", prof.ledge - Counter(seed.get("rebord", {})), opp_kind)
+                self.db.add_habits("defense", prof.defense - Counter(seed.get("defense", {})), opp_kind)
                 self._seed_habits()
-                self._adapt_learning()
+                self.brain._memory_key = None        # relira la mémoire du matchup, à jour, au prochain match
+                self._adapt_learning(self.stats.your_char)
             except Exception:
                 log_error("enregistrement du match")
+        self.brain.new_journal()
         self.status.last_report = report
         if self._on_report:
             self._on_report(report)
