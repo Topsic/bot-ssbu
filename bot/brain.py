@@ -30,6 +30,7 @@ from . import actions as A
 from . import constants as S
 from .attackbook import AttackBook
 from . import hitcheck as hc
+STEVE = 88       # Steve / Alex / Zombie / Enderman
 DEFAULT_STARTUP = {m: r.startup + (3 if m in ("nair", "fair", "bair", "uair", "dair") else 0)
                    for m, r in hc.DEFAULT.items()}
 from .actions import Action
@@ -141,6 +142,9 @@ class Brain:
         self._last_opp_stocks: Optional[int] = None
         self._recovery_plan: Optional[str] = None
         self._side_b_used = False
+        self._block_used = False          # Steve : un seul bloc par saut, rechargé en touchant le sol
+        self._ledge_block_at = -9999      # Steve : dernier bloc posé sur le rebord
+        self._last_mine = -9999
         self._trap_gap: Optional[int] = None
 
     def set_level(self, level: Difficulty) -> None:
@@ -347,6 +351,13 @@ class Brain:
 
         if bot.grounded or bot.on_ledge:
             self._side_b_used = False     # le spécial côté redevient disponible
+            self._block_used = False
+
+        # debout sur un bloc hors de la scène : on rentre sur la scène avant qu'il ne casse
+        if bot.grounded and not self.stage.over_stage(bot.x, 2) and self.stage.floor_seen:
+            toward = sign(self.stage.center - bot.x)
+            self.doing = "repart du bloc vers la scène"
+            return self._start(A.jump(toward))
 
         # 3. rebord
         if bot.on_ledge or bot.status in S.LEDGE:
@@ -514,6 +525,13 @@ class Brain:
             return Pad(lx=toward)
         if self.action and not self.action.done:
             return self.action.next_pad()
+
+        # Steve : un bloc sous ses pieds dès qu'il tombe à hauteur du rebord. Il s'y pose, ce qui lui
+        # rend son saut et son haut+B : la remontée la plus sûre du jeu.
+        if self._is_steve(bot) and not self._block_used and bot.vy <= 0 and below > -8 and dx > 8:
+            self._block_used = True
+            self.doing = "pose un bloc pour remonter"
+            return self._start(A.down_b())
 
         # double saut dès qu'on chute sous la cible, ou qu'on est loin
         if bot.jumps_left > 0 and bot.vy <= 0 and (below > -5 or dx > 60):
@@ -888,6 +906,16 @@ class Brain:
             self.doing = "2-frame"
             return self._start(A.dsmash())
 
+        # Steve : un bloc posé sur le rebord le recouvre ; l'adversaire ne peut plus s'y accrocher
+        if (self._is_steve(bot) and bot.grounded and dist_edge < 12 and not opp.on_ledge
+                and self.tick - self._ledge_block_at > 240 and not self.stage.ledge_covered(side)
+                and opp.y < self.stage.floor + 10):
+            if bot.facing != side:
+                return Pad(lx=0.3 * side)                   # se tourner vers le vide d'abord
+            self._ledge_block_at = self.tick
+            self.doing = "bloque le rebord"
+            return self._start(A.down_b())
+
         if opp.on_ledge or opp.status in S.LEDGE:
             return self._ledge_trap(bot, opp, edge_x, side)
 
@@ -911,6 +939,14 @@ class Brain:
             return Pad(lx=0.3 * side)                       # se tourner vers le vide
         self.doing = "attend la remontée"
         return NEUTRAL
+
+    def _mine_action(self) -> Action:
+        self._last_mine = self.tick
+        return A.mine()
+
+    @staticmethod
+    def _is_steve(f: Fighter) -> bool:
+        return f.kind == STEVE
 
     def _own_startup(self, bot: Fighter, status: int, default: int) -> int:
         """Frames avant que le coup du bot touche : appris en le regardant jouer, sinon valeur moyenne."""
@@ -1027,6 +1063,12 @@ class Brain:
         if self.stage.near_edge(bot.x, 14) and self.stage.side(bot.x) == -d and adx < 30:
             return self._start(A.aerial("toward", d, bot.facing, short=False, drift_dir=d))
 
+        # Steve loin de toi : il mine (bois, pierre, fer, de quoi avoir ses meilleurs coups)
+        if (self._is_steve(bot) and bot.grounded and adx > 55 and self.tick - self._last_mine > 180
+                and not (opp.status in S.ATTACKS and adx < 70)):
+            self.doing = "mine"
+            return self._start(self._mine_action())
+
         if adx > 50:
             target = self.stage.clamp(opp.x)
             if self.rng.random() < 0.15:
@@ -1059,6 +1101,12 @@ class Brain:
                 "jc_usmash": (1.5 if adx < 45 else 0, lambda: A.jc_usmash(d, run)),
                 "taunt": (0.6 if adx > 40 else 0, A.taunt),
             }
+            if self._is_steve(bot) and bot.grounded:
+                # Steve : miner quand il est loin (bois, pierre, fer pour ses coups), wagonnet pour arriver
+                options["mine"] = (3.0 if adx > 55 and self.tick - self._last_mine > 120 else 0,
+                                   self._mine_action)
+                options["wagonnet"] = (1.5 if opp.grounded and abs(dy) < 6 and adx < 80 else 0,
+                                       lambda: A.minecart(d))
             return self._pick("approche", options, bot, opp)
 
         # proche

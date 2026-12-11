@@ -14,6 +14,7 @@ from typing import Dict, List, Tuple
 from .telemetry import Fighter
 
 PLATFORM_BIN = 4.0   # précision horizontale des plateformes apprises
+BLOCK_LIFE = 60 * 12  # un bloc de Steve vu il y a plus de 12 s est sans doute cassé ou disparu
 
 
 class StageModel:
@@ -28,6 +29,7 @@ class StageModel:
         self.floor_seen = False
         self.ledge_seen = {-1: False, 1: False}
         self._platform_cells: Dict[Tuple[int, int], int] = {}   # (x, y) arrondis -> dernier tick vu
+        self._block_cells: Dict[Tuple[int, int], int] = {}      # sol temporaire (blocs de Steve)
         self._tick = 0
 
     # -- géométrie déduite -------------------------------------------------
@@ -66,6 +68,11 @@ class StageModel:
             return
         if not f.grounded:
             return
+        if self._is_block(f):
+            # debout hors de la scène connue (ou sous son sol) : c'est un bloc posé par Steve, pas la scène.
+            # On le retient à part, sans toucher aux bords ni au sol de la map.
+            self._block_cells[(round(f.x / PLATFORM_BIN), round(f.y))] = self._tick
+            return
         if not self.floor_seen or f.y < self.floor - 1.0:
             # premier sol vu ou sol plus bas : le sol principal est le plus bas où l'on se pose.
             # La scène connue repart de ce pied et s'élargit à mesure que les persos la parcourent.
@@ -81,10 +88,29 @@ class StageModel:
             key = (round(f.x / PLATFORM_BIN), round(f.y))
             self._platform_cells[key] = self._tick
 
+    def _is_block(self, f: Fighter) -> bool:
+        if not self.floor_seen:
+            return False
+        outside = ((f.x < self.left - 2 and self.ledge_seen[-1]) or (f.x > self.right + 2 and self.ledge_seen[1]))
+        under = f.y < self.floor - 3 and self.ledge_seen[-1] and self.ledge_seen[1]
+        return outside or under
+
+    def blocks(self) -> List[Tuple[float, float, float]]:
+        """Blocs (sol temporaire) vus récemment : (x_min, x_max, y)."""
+        return self._cells_to_spans(self._block_cells, BLOCK_LIFE)
+
+    def ledge_covered(self, side: float) -> bool:
+        """Un bloc recouvre ce rebord (on ne peut plus s'y accrocher : il faut remonter par-dessus)."""
+        edge = self.ledge_x(side)
+        return any(x_min - 3 <= edge <= x_max + 3 and abs(y - self.floor) < 6 for x_min, x_max, y in self.blocks())
+
     # -- plateformes -------------------------------------------------------
     def platforms(self, max_age: int = 60 * 60) -> List[Tuple[float, float, float]]:
         """Plateformes vues récemment : liste de (x_min, x_max, y)."""
-        cells = sorted((y, x) for (x, y), seen in self._platform_cells.items()
+        return self._cells_to_spans(self._platform_cells, max_age)
+
+    def _cells_to_spans(self, store: Dict[Tuple[int, int], int], max_age: int) -> List[Tuple[float, float, float]]:
+        cells = sorted((y, x) for (x, y), seen in store.items()
                        if self._tick - seen <= max_age)
         out: List[Tuple[float, float, float]] = []
         for y, x in cells:
@@ -97,7 +123,7 @@ class StageModel:
     def ground_below(self, x: float, y: float) -> float:
         """Hauteur du sol sous ce point : la plus haute plateforme en dessous, sinon le sol principal."""
         best = self.floor if self.over_stage(x) else self.floor - 1000.0
-        for x_min, x_max, py in self.platforms():
+        for x_min, x_max, py in self.platforms() + self.blocks():
             if x_min - 2 <= x <= x_max + 2 and py <= y + 1 and py > best:
                 best = py
         return best

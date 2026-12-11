@@ -204,6 +204,21 @@ def neutral_b() -> Action:
     return Action("spécial neutre", _seq((Pad(b=True), 2), (NEUTRAL, 4)), interruptible=False)
 
 
+def down_b() -> Action:
+    """Steve : pose un bloc (sous lui en l'air, devant lui au sol)."""
+    return Action("pose un bloc", _seq((Pad(ly=-1.0, b=True), 2), (NEUTRAL, 4)), interruptible=False)
+
+
+def mine(frames: int = 36) -> Action:
+    """Steve : mine (B maintenu) pour récupérer bois, pierre, fer..."""
+    return Action("mine", _seq((Pad(b=True), frames), (NEUTRAL, 2)), interruptible=True)
+
+
+def minecart(d: float) -> Action:
+    """Steve : wagonnet (spécial côté), lancé vers l'adversaire."""
+    return Action("wagonnet", _seq((Pad(lx=d, b=True), 2), (Pad(lx=d), 20)), interruptible=False)
+
+
 def air_dodge(dx: float, dy: float) -> Action:
     return Action("esquive aérienne", _seq((Pad(lx=dx, ly=dy, shield=True), 2), (Pad(lx=dx, ly=dy), 3)),
                   interruptible=False)
