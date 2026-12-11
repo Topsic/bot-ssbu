@@ -132,6 +132,43 @@ def find_color(img, rgb: Tuple[int, int, int], tol: float = CURSOR_TOLERANCE) ->
     return sum(p[0] for p in pts) / len(pts) / w, sum(p[1] for p in pts) / len(pts) / h
 
 
+def find_blobs(img, rgb: Tuple[int, int, int], tol: float = CURSOR_TOLERANCE,
+               min_pixels: int = 4) -> List[Tuple[float, float, int]]:
+    """Toutes les taches de cette couleur : (x, y, nombre de pixels), de la plus grosse à la plus petite.
+
+    Le curseur du bot n'est pas seul de sa couleur : son jeton « P2 » posé sur un perso est du même bleu."""
+    small = img.resize((256, 144), Image.NEAREST)
+    w, h = small.size
+    px = small.load()
+    cell = 8
+    cells: Dict[Tuple[int, int], List[Tuple[int, int]]] = {}
+    r0, g0, b0 = rgb
+    for y in range(int(h * SEARCH_BOTTOM)):
+        for x in range(w):
+            r, g, b = px[x, y]
+            if abs(r - r0) + abs(g - g0) + abs(b - b0) < tol:
+                cells.setdefault((x // cell, y // cell), []).append((x, y))
+    blobs = []
+    seen = set()
+    for start in cells:
+        if start in seen:
+            continue
+        stack, pts = [start], []
+        seen.add(start)
+        while stack:
+            cx, cy = stack.pop()
+            pts.extend(cells[(cx, cy)])
+            for nx in (cx - 1, cx, cx + 1):
+                for ny in (cy - 1, cy, cy + 1):
+                    if (nx, ny) in cells and (nx, ny) not in seen:
+                        seen.add((nx, ny))
+                        stack.append((nx, ny))
+        if len(pts) >= min_pixels:
+            blobs.append((sum(p[0] for p in pts) / len(pts) / w, sum(p[1] for p in pts) / len(pts) / h, len(pts)))
+    blobs.sort(key=lambda b: -b[2])
+    return blobs
+
+
 def sample_color(img, fx: float, fy: float, radius: int = 3) -> Tuple[int, int, int]:
     w, h = img.size
     cx, cy = int(fx * w), int(fy * h)
@@ -162,6 +199,13 @@ class MenuKnowledge:
         if spot is None:
             return None
         return spot[0] + self.cursor_offset[0], spot[1] + self.cursor_offset[1]
+
+    def cursor_candidates(self, img) -> List[Tuple[float, float]]:
+        """Tout ce qui a la couleur du curseur (la main ET le jeton), décalage du doigt compris."""
+        if self.cursor_rgb is None or img is None:
+            return []
+        ox, oy = self.cursor_offset
+        return [(x + ox, y + oy) for x, y, _n in find_blobs(img, tuple(self.cursor_rgb))]
 
     def teach_cursor(self, img, fx: float, fy: float) -> bool:
         """Tu as cliqué sur le bout du doigt du curseur du bot : on retient sa couleur et le décalage."""

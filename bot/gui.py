@@ -172,8 +172,11 @@ class App(ctk.CTk):
         self.alert_text = ctk.CTkLabel(self.alert, text="", text_color="#f7c77d", anchor="w", justify="left",
                                        wraplength=440, font=theme.body(13))
         self.alert_text.pack(side="left", fill="x", expand=True, padx=12, pady=10)
-        ctk.CTkButton(self.alert, text="Voir et réparer", width=120, fg_color=WARN_BTN, hover_color="#d68a26",
-                      text_color="#1b1406", command=lambda: self.tabs.set("Vérifications")).pack(side="right", padx=10)
+        self._alert_tab = "Vérifications"
+        self.alert_btn = ctk.CTkButton(self.alert, text="Voir et réparer", width=120, fg_color=WARN_BTN,
+                                       hover_color="#d68a26", text_color="#1b1406",
+                                       command=lambda: self.tabs.set(self._alert_tab))
+        self.alert_btn.pack(side="right", padx=10)
         self._alert_after = buttons
 
         # --- état en direct
@@ -403,6 +406,10 @@ class App(ctk.CTk):
         self.menus_msg = ctk.CTkLabel(tab, text="", text_color=GREY, justify="left", anchor="w", wraplength=600)
         self.menus_msg.pack(fill="x", pady=(10, 0))
         self._menus_status()
+
+    def _menus_can_pick(self) -> bool:
+        k = self.menus
+        return k.ready() and k.cursor_rgb is not None and self.settings.char_choice in k.tiles
 
     @staticmethod
     def _choice_label(value: str) -> str:
@@ -640,9 +647,16 @@ class App(ctk.CTk):
                 for w in self.status_panel.grid_slaves(row=self._status_index[key]):
                     (w.grid if combat else w.grid_remove)()
         problems = [c.name for c in self._failed_checks]
-        alert = ("À régler avant de jouer : " + ", ".join(problems)) if problems else ""
+        alert, tab, btn = "", "Vérifications", "Voir et réparer"
+        if problems:
+            alert = "À régler avant de jouer : " + ", ".join(problems)
+        elif self.settings.auto_rematch and self.settings.char_choice and not self._menus_can_pick():
+            alert, tab, btn = ("Il ne peut pas encore choisir son perso : il garde le même tant que tu ne lui "
+                               "as pas montré les menus."), "Menus", "Lui montrer"
         if alert != getattr(self, "_alert_shown", None):
             self._alert_shown = alert
+            self._alert_tab = tab
+            self.alert_btn.configure(text=btn)
             if alert:
                 self.alert_text.configure(text=alert)
                 self.alert.pack(fill="x", pady=(10, 0), after=self._alert_after)

@@ -357,6 +357,9 @@ class BotRunner:
             # il a appris les menus : il regarde l'écran et sait où il est
             pilot.navigate(knowledge, self.settings.char_choice, new_match_started)
             return
+        if self.settings.char_choice:
+            self.status.message = ("Il garde son perso : montre-lui les menus (onglet Menus) "
+                                   "pour qu'il choisisse le sien")
         path = self.settings.random_path if self.settings.random_char else []
         pilot.new_game(path, new_match_started)
 

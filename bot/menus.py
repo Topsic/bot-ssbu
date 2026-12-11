@@ -28,6 +28,7 @@ class MenuPilot:
         self.pad = gamepad
         self.should_stop = should_stop
         self.log = log
+        self._static: list = []     # taches de la couleur du curseur qui ne bougent pas (son jeton)
 
     # ------------------------------------------------------------ briques
     def _sleep(self, seconds: float) -> bool:
@@ -86,16 +87,53 @@ class MenuPilot:
 
 
     # ------------------------------------------------------------ avec les yeux (screen.py)
+    def _find_hand(self, knowledge, capture, toward: Sequence[float]):
+        """Repère LA main du bot parmi les taches de sa couleur : c'est celle qui bouge avec le stick.
+
+        Son jeton « P2 », posé sur le perso du match précédent, a la même couleur mais ne bouge pas."""
+        before = knowledge.cursor_candidates(capture())
+        self._static = []
+        if len(before) <= 1:
+            return before[0] if before else None
+        # petit coup de stick vers la cible, puis on regarde quelle tache s'est déplacée
+        ex, ey = toward[0] - before[0][0], toward[1] - before[0][1]
+        lx, ly = (0.8 if ex >= 0 else -0.8), (-0.8 if ey >= 0 else 0.8)
+        if not self.hold(Pad(lx=lx, ly=ly), 0.12):
+            return None
+        after = knowledge.cursor_candidates(capture())
+        best, moved = None, 0.008
+        for a in after:
+            nearest = min(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for b in before)
+            if nearest > moved:
+                best, moved = a, nearest
+        if best is not None:
+            # ce qui n'a pas bougé (le jeton) sera ignoré ensuite, même quand la main passe à côté
+            self._static = [b for b in before if min(abs(b[0] - a[0]) + abs(b[1] - a[1]) for a in after) < 0.01
+                            and abs(b[0] - best[0]) + abs(b[1] - best[1]) > 0.03]
+            return best
+        return after[0] if after else None
+
+    def _track(self, knowledge, capture, pos):
+        """La main, là où elle était : la tache la plus proche, en ignorant le jeton immobile."""
+        cands = knowledge.cursor_candidates(capture())
+        moving = [c for c in cands if all(abs(c[0] - s[0]) + abs(c[1] - s[1]) > 0.02 for s in self._static)]
+        pool = moving or cands
+        near = min(pool, key=lambda c: (c[0] - pos[0]) ** 2 + (c[1] - pos[1]) ** 2, default=None)
+        return near if near is not None and abs(near[0] - pos[0]) + abs(near[1] - pos[1]) < 0.25 else None
+
     def go_to(self, knowledge, target: Sequence[float], capture=vision.capture, tries: int = 80) -> bool:
         """Guide le curseur du bot jusqu'à la case (fractions 0..1), en regardant l'écran à chaque pas."""
         lost = 0
+        pos = None
         for _ in range(tries):
-            img = capture()
-            pos = knowledge.cursor(img)
+            if pos is None:
+                pos = self._find_hand(knowledge, capture, target)
+            else:
+                pos = self._track(knowledge, capture, pos)
             if pos is None:
                 lost += 1
                 if lost > 6:
-                    self.log("Menus : curseur du bot introuvable (refais « Curseur du bot » dans l'onglet Menus)")
+                    self.log("Menus : curseur du bot introuvable (refais l'étape 2 dans l'onglet Menus)")
                     return False
                 # curseur caché (sous un panneau, ou pas encore apparu) : on le bouge un peu
                 if not self.hold(Pad(lx=0.0, ly=0.6), 0.1):
@@ -121,6 +159,11 @@ class MenuPilot:
         choice : nom de la case à prendre ("aleatoire", un perso marqué) ; "" = garder le même perso."""
         end = time.monotonic() + timeout
         picked = not choice or choice not in knowledge.tiles
+        if choice and choice not in knowledge.tiles:
+            self.log(f"Menus : la case « {choice} » n'est pas marquée (onglet Menus, étape 2) : il garde son perso")
+        elif choice and knowledge.cursor_rgb is None:
+            picked = True
+            self.log("Menus : son curseur n'est pas marqué (onglet Menus, étape 2) : il garde son perso")
         unknown_since = None
         while time.monotonic() < end:
             if is_in_match():

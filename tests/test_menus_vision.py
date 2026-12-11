@@ -18,6 +18,7 @@ class FakeGame:
         self.picked = None
         self.in_match = False
         self.tile = (0.35, 0.22)
+        self.token = None
 
     # ---- manette virtuelle
     def send(self, pad):
@@ -47,6 +48,9 @@ class FakeGame:
         else:
             for i in range(10):
                 d.rectangle((i * 64, 20, i * 64 + 56, 70), fill=(90, 90, 90))
+            if self.token:      # jeton « P2 » posé sur le perso du match d'avant : même bleu, plus gros
+                tx, ty = self.token[0] * 640, self.token[1] * 360
+                d.ellipse((tx - 16, ty - 16, tx + 16, ty + 16), fill=BLUE)
             x, y = self.cursor[0] * 640, self.cursor[1] * 360
             d.ellipse((x - 10, y - 6, x + 10, y + 14), fill=BLUE)     # main bleue, doigt en haut
         return img
@@ -92,3 +96,15 @@ def test_knowledge_roundtrip(tmp_path):
     k2 = MenuKnowledge.load(tmp_path / "menus.json")
     assert k2.ready() and k2.tiles["aleatoire"] == list(game.tile)
     assert k2.classify(game.capture())[0] == "resultats"
+
+
+def test_follows_the_hand_not_the_p2_token():
+    """Après un match, le jeton bleu du bot reste sur son ancien perso : il ne faut pas le prendre
+    pour le curseur (sinon le bot pousse le stick sans jamais voir « son curseur » bouger)."""
+    game = FakeGame()
+    k = taught(game)
+    game.token = (0.6, 0.45)
+    pilot = MenuPilot(game, lambda: False, lambda m: None)
+    pilot._sleep = lambda s: True
+    assert pilot.navigate(k, "aleatoire", lambda: game.in_match, capture=game.capture, timeout=5)
+    assert abs(game.picked[0] - game.tile[0]) < 0.03 and abs(game.picked[1] - game.tile[1]) < 0.04
