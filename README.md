@@ -14,6 +14,8 @@ Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hit
 - **Entraînements ciblés** : remontée (il t'éjecte et garde le rebord), bouclier et parade (il attaque sans arrêt), punition (il fait exprès des attaques risquées).
 - **5 styles** : Équilibré, Agressif, Défensif, Piégeur, et **Fou** (dash dance, RAR, double nair, up smash annulé par saut, dair en fast fall, nargue).
 - **Apprend toutes les attaques en les voyant** : pour chaque perso, à quelle frame chaque coup sort et jusqu'où il porte (devant, derrière, en haut, en bas). La fois suivante, il esquive ou met son bouclier dès la 1re frame. Fichier `%APPDATA%\BotSSBU\attaques.json`.
+- **Progresse à chaque match** : tout ce qu'il apprend (ses choix, les attaques, tes habitudes au rebord et en défense, l'historique des matchs) est stocké dans une base de données SQLite, `%APPDATA%\BotSSBU\bot.db`. L'onglet Bilan montre sa progression. Pour repartir de zéro, supprime ce fichier.
+- **2-frame anticipé** : il calcule quand tu vas attraper le rebord et lance son smash bas pour qu'il touche pile dans la fenêtre de 2 frames.
 - **Nouvelle partie automatique** et **perso au hasard** : coche-les dans l'onglet Jouer. Pour le hasard, montre une fois au bot où est la case « ? » (onglet Vérifications : *1. Départ*, flèches, *3. Enregistrer*).
 - **Intouchable** : les coups et les chopes traversent le bot (option du plugin, `Ctrl+Maj+I`).
 - **Reconnaît tous les états du jeu** : invincibilité (il attend qu'elle finisse au lieu de frapper dans le vide), étourdi, enterré, gelé, endormi, avalé, tenu (il martèle pour se libérer, ou te met un smash chargé si c'est toi).

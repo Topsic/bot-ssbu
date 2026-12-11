@@ -20,7 +20,10 @@ from .dda import DifficultyController
 from .difficulty import HUMAN, LEVELS, get_level, interpolate
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .learner import OptionLearner
+from collections import Counter
+
 from .attackbook import AttackBook
+from .database import open_database
 from .paths import ATTACKS_FILE, LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
 from .settings import Settings
 from .stats import MatchStats
@@ -68,9 +71,17 @@ class BotRunner:
         self.gamepad = gamepad
         self.status = Status()
         self.dda = DifficultyController()
-        self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
-        self.attacks = AttackBook.load(user_dir() / ATTACKS_FILE)
+        # tout ce que le bot apprend vit dans une base SQLite (repli sur les fichiers JSON si elle échoue)
+        self.db = open_database(user_dir())
+        if self.db is not None:
+            self.db.import_json(user_dir() / LEARNER_FILE, user_dir() / ATTACKS_FILE)
+            self.learner = self.db.load_learner()
+            self.attacks = self.db.load_attacks()
+        else:
+            self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
+            self.attacks = AttackBook.load(user_dir() / ATTACKS_FILE)
         self.brain = Brain(level_for(settings, self.dda.skill), attacks=self.attacks)
+        self._seed_habits()
         self.apply_settings()
         self.stats = MatchStats()
         self._reader_factory = reader_factory
@@ -116,7 +127,22 @@ class BotRunner:
         self.status.running = False
         self.status.message = "Arrêté"
 
+    def _seed_habits(self) -> None:
+        if self.db is not None:
+            self.brain.habit_seed = self.db.load_habits()
+            self.brain.profile.ledge.clear()
+            self.brain.profile.defense.clear()
+            self.brain.profile.ledge.update(self.brain.habit_seed.get("rebord", {}))
+            self.brain.profile.defense.update(self.brain.habit_seed.get("defense", {}))
+
     def _save_learning(self) -> None:
+        if self.db is not None:
+            try:
+                self.db.save_learner(self.learner)
+                self.db.save_attacks(self.attacks)
+                return
+            except Exception:
+                log_error("sauvegarde dans la base")
         try:
             self.learner.save(user_dir() / LEARNER_FILE)
             self.attacks.save(user_dir() / ATTACKS_FILE)
@@ -327,6 +353,15 @@ class BotRunner:
             self.stats.save(user_dir() / REPORTS_DIR)
         except OSError:
             pass
+        if self.db is not None:
+            try:
+                self.db.add_match(self.stats, report, self.brain.level.label)
+                prof, seed = self.brain.profile, self.brain.habit_seed
+                self.db.add_habits("rebord", prof.ledge - Counter(seed.get("rebord", {})))
+                self.db.add_habits("defense", prof.defense - Counter(seed.get("defense", {})))
+                self._seed_habits()
+            except Exception:
+                log_error("enregistrement du match")
         self.status.last_report = report
         if self._on_report:
             self._on_report(report)

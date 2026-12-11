@@ -94,6 +94,7 @@ class Brain:
                  taunt: bool = True, intangible: bool = False, attacks: Optional[AttackBook] = None) -> None:
         self.level = level
         self.attacks = attacks if attacks is not None else AttackBook()   # toutes les attaques déjà vues
+        self.habit_seed: dict = {}
         self.intangible = intangible   # les coups le traversent : inutile de se défendre
         self.rng = random.Random(seed)
         self.style = style if style in STYLES else "equilibre"
@@ -106,6 +107,9 @@ class Brain:
     def reset(self) -> None:
         self.stage = StageModel()
         self.profile = OpponentProfile()
+        # habitudes retenues des sessions précédentes (base de données) : le bot te connaît déjà
+        for cat, attr in (("rebord", "ledge"), ("defense", "defense")):
+            getattr(self.profile, attr).update(self.habit_seed.get(cat, {}))
         self.history: Deque[Fighter] = deque(maxlen=90)
         self.action: Optional[Action] = None
         self.tick = 0
@@ -695,8 +699,16 @@ class Brain:
         edge_x = self.stage.ledge_x(side)
         dist_edge = abs(bot.x - edge_x)
 
-        # adversaire qui s'accroche : 2 frames de vulnérabilité
+        # 2-frame : quand il attrape le rebord, il est vulnérable 2 frames. Le smash bas est plus lent
+        # que ça : on le lance AVANT, pour que la hitbox sorte pile quand il s'accroche.
+        if dist_edge < 18 and bot.grounded and not (bot.status in BUSY_STATES and bot.frames_left_in_move > 1):
+            startup = self._own_startup(bot, S.ATTACK_LW4, 6)
+            eta = self._frames_to_ledge(opp, edge_x, side)
+            if eta is not None and startup - 1 <= eta <= startup + 1:
+                self.doing = "2-frame (anticipé)"
+                return self._start(A.dsmash())
         if opp.two_frame and dist_edge < 16:
+            self.doing = "2-frame"
             return self._start(A.dsmash())
 
         if opp.on_ledge or opp.status in S.LEDGE:
@@ -722,6 +734,29 @@ class Brain:
             return Pad(lx=0.3 * side)                       # se tourner vers le vide
         self.doing = "attend la remontée"
         return NEUTRAL
+
+    def _own_startup(self, bot: Fighter, status: int, default: int) -> int:
+        """Frames avant que le coup du bot touche : appris en le regardant jouer, sinon valeur moyenne."""
+        info = self.attacks.get(bot.kind, status)
+        return int(round(info.startup)) if info is not None else default
+
+    def _frames_to_ledge(self, opp: Fighter, edge_x: float, side: float, horizon: int = 20) -> Optional[int]:
+        """Dans combien de frames l'adversaire (hors de la scène) va attraper ce rebord, s'il y va."""
+        if opp.grounded or opp.on_ledge or not self.stage.offstage(opp) or opp.invincible:
+            return None
+        if self.stage.side(opp.x) != side:
+            return None
+        x, y, vx, vy = opp.x, opp.y, opp.vx, opp.vy
+        rising = opp.status == S.SPECIAL_HI or opp.helpless
+        for t in range(1, horizon + 1):
+            x += vx
+            y += vy
+            if not rising:
+                vy = max(-3.0, vy - 0.09)        # gravité moyenne
+            # zone d'accroche : juste à l'extérieur du bord, un peu sous le niveau du sol
+            if abs(x - (edge_x + side * 3)) < 7 and self.stage.floor - 22 < y < self.stage.floor + 4:
+                return t
+        return None
 
     def _ledge_trap(self, bot: Fighter, opp: Fighter, edge_x: float, side: float) -> Pad:
         lv = self.level

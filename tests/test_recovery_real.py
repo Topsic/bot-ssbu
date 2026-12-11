@@ -334,6 +334,8 @@ def test_report_is_written_when_frames_stop(tmp_path, monkeypatch):
     assert reports, runner.status.message
     assert "Vainqueur : bot" in reports[0]
     assert list((tmp_path / "BotSSBU" / "bilans").glob("match_*.txt"))
+    from bot.database import BotDatabase
+    assert BotDatabase(tmp_path / "BotSSBU" / "bot.db").summary()["matchs"] == 1
 
 
 # --- plateformes ---------------------------------------------------------------
@@ -369,3 +371,22 @@ def test_ground_below_finds_the_platform():
     _battlefield(brain)
     assert brain.stage.ground_below(-32, 40) == pytest.approx(27, abs=1)
     assert brain.stage.ground_below(30, 40) == pytest.approx(0, abs=1)
+
+
+# --- 2-frame ---------------------------------------------------------------------
+def test_two_frame_is_launched_before_the_ledge_grab():
+    """Il remonte en haut+B vers le rebord droit : le smash bas doit partir ~6 frames avant l'accroche."""
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    launched_at = None
+    x, y = 95.0, -40.0
+    for i in range(40):
+        opp = Fighter(x=x, y=y, vx=-0.9, vy=1.4, grounded=False, status=S.SPECIAL_HI)
+        brain.step(st(Fighter(x=60.0, facing=1), opp, 300 + i))
+        if brain.action and brain.action.name.startswith("smash bas") and launched_at is None:
+            launched_at = i
+        x, y = x - 0.9, y + 1.4
+    assert launched_at is not None, brain.doing
+    # frame d'accroche prévue : quand il entre dans la zone du rebord
+    grab = next(t for t in range(40) if abs((95 - 0.9 * t) - 73) < 7 and -22 < (-40 + 1.4 * t) < 4)
+    assert 3 <= grab - launched_at <= 8, (grab, launched_at)

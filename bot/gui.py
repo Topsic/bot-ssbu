@@ -321,11 +321,24 @@ class App(ctk.CTk):
 
     # ================================================================ onglet Bilan
     def _build_report(self, tab) -> None:
+        self.progress = ctk.CTkLabel(tab, text="", anchor="w", justify="left", font=("Segoe UI", 13, "bold"))
+        self.progress.pack(fill="x", pady=(0, 6))
+        self._refresh_progress()
         self.report_box = ctk.CTkTextbox(tab, font=("Consolas", 13), wrap="word")
         self.report_box.pack(fill="both", expand=True)
         self.report_box.insert("end", "Le bilan s'affiche ici à la fin de chaque match.")
         self.report_box.configure(state="disabled")
         ctk.CTkButton(tab, text="📂 Ouvrir le dossier des bilans", command=self._open_reports).pack(pady=6)
+
+    def _refresh_progress(self) -> None:
+        db = getattr(self.runner, "db", None)
+        if db is None:
+            self.progress.configure(text="Base de données indisponible (apprentissage en fichiers JSON)")
+            return
+        s = db.summary()
+        self.progress.configure(text=(
+            f"Progression du bot : {s['matchs']} matchs  ·  bot {s['victoires_bot']} - {s['victoires_toi']} toi  ·  "
+            f"{s['attaques']} attaques connues  ·  {s['essais']} décisions apprises"))
 
     def _report_ready(self, report: str) -> None:
         self._report_pending = report     # appelé depuis le thread du bot : affiché par _tick
@@ -419,6 +432,7 @@ class App(ctk.CTk):
             self.report_box.insert("end", report)
             self.report_box.configure(state="disabled")
             self.tabs.set("Bilan")              # le bilan s'affiche tout seul à la fin du match
+            self._refresh_progress()
 
         self._update_overlay(st)
         self.after(100, self._tick)
