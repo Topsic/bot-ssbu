@@ -53,3 +53,39 @@ def test_old_json_files_are_imported_once(tmp_path):
     db = BotDatabase(tmp_path / "bot.db")
     db.import_json(tmp_path / "apprentissage.json", tmp_path / "attaques.json")
     assert db.load_learner().best("remontee") == "haut"
+
+
+def test_no_ceiling_and_no_stagnation():
+    learner = OptionLearner()
+    assert learner.adapt([]) == "exploite ce qui marche"
+    t0 = learner.temperature
+    for _ in range(4000):
+        learner._update("approche|k2", "aerial", 1.0)
+    learner.adapt(["bot", "bot"])
+    assert learner.temperature < t0 / 5          # plus il joue, plus il exploite
+    assert learner.adapt(["toi", "toi", "toi"]) == "cherche une nouvelle stratégie"
+    assert learner.explore > 1.0                 # il perd : il cherche autre chose
+
+
+def test_matchup_learning_falls_back_on_general_experience():
+    import random
+    learner = OptionLearner()
+    for _ in range(30):
+        learner._update("approche|k7", "aerial", 2.0)    # appris contre Fox
+    learner.temperature = 0.1
+    picks = [learner.choose("approche|k2", ["aerial", "dash"], [1, 1], random.Random(i)) for i in range(50)]
+    assert picks.count("aerial") > 40            # contre un nouveau perso, il part de ce qu'il sait déjà
+
+
+def test_learning_is_on_in_every_mode(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    class Pad_:
+        active, message = True, ""
+        def send(self, p): pass
+        def release(self): pass
+    for mode in ("god", "humain", "coaching", "entrainement"):
+        r = BotRunner(Settings(mode=mode, learning=True), Pad_())
+        assert r.brain.learner is not None, mode

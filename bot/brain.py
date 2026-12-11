@@ -161,6 +161,10 @@ class Brain:
         self.doing = action.name
         return action.next_pad()
 
+    def _ctx(self, context: str) -> str:
+        """Situation + perso adverse : ce qui marche contre Bowser n'est pas ce qui marche contre Fox."""
+        return f"{context}|k{self.opp_char.kind}"
+
     def _pick(self, context: str, options: Dict[str, Option], bot: Fighter, opp: Fighter) -> Pad:
         """Choisit une option : par l'apprentissage s'il est actif, sinon au hasard pondéré."""
         mult = STYLES[self.style][1]
@@ -171,8 +175,9 @@ class Brain:
             return NEUTRAL
         weights = [options[n][0] * mult.get(n, 1.0) for n in names]
         if self.learner is not None:
-            choice = self.learner.choose(context, names, weights, self.rng)
-            self.learner.record(context, choice, self.tick, bot, opp)
+            ctx = self._ctx(context)
+            choice = self.learner.choose(ctx, names, weights, self.rng)
+            self.learner.record(ctx, choice, self.tick, bot, opp)
         else:
             choice = self.rng.choices(names, weights)[0]
         return self._start(options[choice][1]())
@@ -423,9 +428,9 @@ class Brain:
         if self._recovery_plan is None:
             plans = {"rebord": 2.0, "haut": 1.0, "bas": 0.7}
             if self.learner is not None:
-                self._recovery_plan = self.learner.choose("remontee", list(plans), list(plans.values()),
-                                                          self.rng)
-                self.learner.record("remontee", self._recovery_plan, self.tick, bot, opp)
+                ctx = self._ctx("remontee")
+                self._recovery_plan = self.learner.choose(ctx, list(plans), list(plans.values()), self.rng)
+                self.learner.record(ctx, self._recovery_plan, self.tick, bot, opp)
             elif lv.reads_habits and abs(opp.x - ledge_x) < 25 and opp.grounded:
                 self._recovery_plan = "haut"        # l'adversaire garde le rebord : on passe par-dessus
             else:
@@ -546,6 +551,17 @@ class Brain:
                                else A.spot_dodge())
         if lv.parry and bot.shielding and t is not None and t <= 3:
             return self._start(A.parry())
+        if (self.learner is not None and not bot.shielding and t is not None
+                and opp.status not in S.SMASH_CHARGE):
+            # quelle défense marche contre CETTE attaque de CE perso ? (appris au fil des matchs)
+            roll_ok = not self.stage.near_edge(bot.x + away * 25, 0)
+            options: Dict[str, Option] = {
+                "bouclier": (3.0, lambda: A.shield(max(4, t + 4))),
+                "esquive": (1.5 if t <= 4 else 0.0, A.spot_dodge),
+                "roulade": (1.0 if roll_ok else 0.0, lambda: A.roll(away)),
+                "saut": (0.8 if t >= 4 else 0.0, lambda: A.jump(away)),
+            }
+            return self._pick(f"defense:{opp.status}", options, bot, opp)
         self.doing = "bouclier"
         return Pad(shield=True)
 
@@ -575,6 +591,15 @@ class Brain:
         opp_stuck = (opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox) \
             or opp.status in S.VULNERABLE
         if opp_stuck and abs(dx) < 30 and self._roll("oos", lv.punish_chance, self._opp_move_status + self.tick // 60):
+            if self.learner is not None:
+                options: Dict[str, Option] = {
+                    "chope": (3.0 if abs(dx) < 14 and opp.grounded else 0.0, A.oos_grab),
+                    "haut_b": (2.0 if abs(dx) < 18 else 0.0, A.oos_up_b),
+                    "nair": (2.0 if abs(dx) < 20 else 0.5,
+                             lambda: A.oos_aerial("nair" if abs(dx) < 16 else "toward", d, bot.facing)),
+                    "garder": (0.5, lambda: A.shield(6)),
+                }
+                return self._pick("hors_bouclier", options, bot, opp)
             if abs(dx) < 14 and opp.grounded:
                 return self._start(A.oos_grab())
             if abs(dx) < 18 and opp.y - bot.y > 5:
@@ -595,6 +620,14 @@ class Brain:
         if self.drill == "remontee":
             return self._start(A.throw(edge_dir, 0.0))   # toujours vers le vide
         kill = opp.percent >= self._kill_percent(opp) - 10
+        if self.learner is not None:
+            options: Dict[str, Option] = {
+                "vers_le_bord": (3.0 if kill else 1.0, lambda: A.throw(edge_dir, 0.0)),
+                "arriere": (1.0, lambda: A.throw(-edge_dir, 0.0)),
+                "haut": (2.5 if opp.percent < 60 else (1.5 if kill else 0.7), lambda: A.throw(0.0, 1.0)),
+                "bas": (1.5 if opp.percent < 90 else 0.5, lambda: A.throw(0.0, -1.0)),
+            }
+            return self._pick("projection_tue" if kill else "projection", options, bot, opp)
         if kill:
             return self._start(A.throw(edge_dir, 0.0))   # projeter vers le bord le plus proche
         if opp.percent < 60:
@@ -658,6 +691,16 @@ class Brain:
             return Pad(lx=d)
 
         if opp_low:
+            if adx < 13 and punish and self.learner is not None and self.drill is None:
+                down = opp.status in S.KNOCKED_DOWN
+                options: Dict[str, Option] = {
+                    "smash": (3.0 if kill else 0.8, lambda: A.usmash() if dy > 4 else A.fsmash(d)),
+                    "chope": (0.0 if down else 2.0, A.grab),
+                    "tilt": (1.2, lambda: A.ftilt(d)),
+                    "jab": (0.8, A.jab),
+                    "dtilt": (2.0 if down else 0.5, lambda: A.dtilt(d)),
+                }
+                return self._pick("punition_tue" if kill else "punition", options, bot, opp)
             if adx < 13:
                 if kill and best:
                     return self._start(A.usmash() if dy > 4 else A.fsmash(d))
@@ -762,9 +805,10 @@ class Brain:
         lv = self.level
         fav = self.profile.favorite_ledge_option() if lv.reads_habits else None
         if self.learner is not None and self._recovery_plan is None and self.tick % 30 == 0:
-            spot = self.learner.choose("rebord_adv", ["pres", "loin"], [1.0, 1.0], self.rng)
+            ctx = self._ctx("rebord_adv")
+            spot = self.learner.choose(ctx, ["pres", "loin"], [1.0, 1.0], self.rng)
             self._trap_gap = 12 if spot == "pres" else 20
-            self.learner.record("rebord_adv", spot, self.tick, bot, opp)
+            self.learner.record(ctx, spot, self.tick, bot, opp)
         gap = self._trap_gap or (12 if fav == "remontée" else 20)
         stand_x = edge_x - side * gap
         if abs(bot.x - stand_x) > 5:

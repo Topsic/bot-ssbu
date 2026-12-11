@@ -338,7 +338,8 @@ class App(ctk.CTk):
         s = db.summary()
         self.progress.configure(text=(
             f"Progression du bot : {s['matchs']} matchs  ·  bot {s['victoires_bot']} - {s['victoires_toi']} toi  ·  "
-            f"{s['attaques']} attaques connues  ·  {s['essais']} décisions apprises"))
+            f"{s['attaques']} attaques connues  ·  {s['essais']} décisions apprises"
+            + (f"\nÉtat : {self.runner.status.learning_state}" if self.runner.status.learning_state else "")))
 
     def _report_ready(self, report: str) -> None:
         self._report_pending = report     # appelé depuis le thread du bot : affiché par _tick
