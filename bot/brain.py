@@ -31,6 +31,7 @@ from . import constants as S
 from .attackbook import AttackBook
 from . import hitcheck as hc
 STEVE = 88       # Steve / Alex / Zombie / Enderman
+BLOCK_RESERVE = 3   # Steve garde toujours de quoi poser 3 blocs pour remonter
 DEFAULT_STARTUP = {m: r.startup + (3 if m in ("nair", "fair", "bair", "uair", "dair") else 0)
                    for m, r in hc.DEFAULT.items()}
 from .actions import Action
@@ -357,7 +358,9 @@ class Brain:
             self._block_used = False
 
         # debout sur un bloc hors de la scène : on rentre sur la scène avant qu'il ne casse
-        if bot.grounded and not self.stage.over_stage(bot.x, 2) and self.stage.floor_seen:
+        if (bot.grounded and self.stage.floor_seen and not self.stage.over_stage(bot.x, 2)
+                and (bot.y < self.stage.floor - 3
+                     or abs(bot.x - self.stage.ledge_x(self.stage.side(bot.x))) > 10)):
             toward = sign(self.stage.center - bot.x)
             self.doing = "repart du bloc vers la scène"
             return self._start(A.jump(toward))
@@ -540,8 +543,11 @@ class Brain:
 
         # Steve : un bloc sous ses pieds dès qu'il tombe à hauteur du rebord. Il s'y pose, ce qui lui
         # rend son saut et son haut+B : la remontée la plus sûre du jeu.
-        if (self._is_steve(bot) and self._can_block(bot) and not self._block_used and bot.vy <= 0
-                and below > -8 and dx > 8):
+        # Le bloc refait tout (saut, élytres) : on le pose dès qu'on redescend, sauf si le rebord est
+        # déjà à portée de saut. Sans matériaux, on garde saut et élytres pour plus tard.
+        jump_reach = 35.0 * bot.jumps_left
+        if (steve and self._can_block(bot) and not self._block_used and bot.vy <= 0 and dx > 8
+                and below > -30 and (dx > jump_reach or below > 10)):
             self._block_used = True
             self.doing = "pose un bloc pour remonter"
             return self._start(A.down_b())
@@ -920,7 +926,8 @@ class Brain:
             return self._start(A.dsmash())
 
         # Steve : un bloc posé sur le rebord le recouvre ; l'adversaire ne peut plus s'y accrocher
-        if (self._is_steve(bot) and self._can_block(bot) and bot.grounded and dist_edge < 12 and not opp.on_ledge
+        if (self._is_steve(bot) and self._can_block(bot, BLOCK_RESERVE) and bot.grounded and dist_edge < 12
+                and not opp.on_ledge
                 and self.tick - self._ledge_block_at > 240 and not self.stage.ledge_covered(side)
                 and opp.y < self.stage.floor + 10):
             if bot.facing != side:
@@ -963,18 +970,33 @@ class Brain:
         return f.materials is None or f.materials.get(material, 0) >= n
 
     @staticmethod
-    def _can_block(f: Fighter) -> bool:
-        """Un bloc se fabrique avec de la terre, du bois ou de la pierre (sinon rien ne sort)."""
-        m = f.materials
-        return m is None or (m.get("terre", 0) + m.get("bois", 0) + m.get("pierre", 0)) > 0
-
-    @staticmethod
-    def _needs_materials(f: Fighter) -> bool:
-        """Miner seulement s'il en manque : peu de fer (wagonnet, enclume) ou de quoi faire des blocs."""
+    def _block_stock(f: Fighter) -> Optional[int]:
+        """De quoi faire des blocs (terre, bois, pierre). None = inconnu (ancien plugin)."""
         m = f.materials
         if m is None:
-            return True
-        return m.get("fer", 0) < 3 or (m.get("terre", 0) + m.get("bois", 0) + m.get("pierre", 0)) < 8
+            return None
+        return m.get("terre", 0) + m.get("bois", 0) + m.get("pierre", 0)
+
+    def _can_block(self, f: Fighter, reserve: int = 0) -> bool:
+        """Un bloc se fabrique avec de la terre, du bois ou de la pierre. `reserve` : ce qu'on garde
+        de côté pour remonter (un bloc au rebord ne doit pas coûter la remontée suivante)."""
+        stock = self._block_stock(f)
+        return stock is None or stock > reserve
+
+    def _material_need(self, f: Fighter) -> int:
+        """0 : rien ne manque ; 1 : à compléter quand c'est calme ; 2 : urgent (la remontée en dépend)."""
+        stock = self._block_stock(f)
+        if stock is None:
+            return 1
+        iron = f.materials.get("fer", 0)
+        if stock < BLOCK_RESERVE * 2:
+            return 2
+        if stock < 12 or iron < 3:
+            return 1
+        return 0
+
+    def _needs_materials(self, f: Fighter) -> bool:
+        return self._material_need(f) > 0
 
     @staticmethod
     def _is_steve(f: Fighter) -> bool:
@@ -1096,8 +1118,11 @@ class Brain:
             return self._start(A.aerial("toward", d, bot.facing, short=False, drift_dir=d))
 
         # Steve loin de toi : il mine (bois, pierre, fer, de quoi avoir ses meilleurs coups)
-        if (self._is_steve(bot) and bot.grounded and adx > 55 and self.tick - self._last_mine > 180
-                and self._needs_materials(bot) and not (opp.status in S.ATTACKS and adx < 70)):
+        need = self._material_need(bot) if self._is_steve(bot) else 0
+        if (need and bot.grounded and adx > (35 if need == 2 else 55)
+                and self.tick - self._last_mine > (90 if need == 2 else 180)
+                and not self.stage.near_edge(bot.x, 6) and not (opp.status in S.ATTACKS and adx < 70)
+                and not self.stage.offstage(opp)):
             self.doing = "mine"
             return self._start(self._mine_action())
 

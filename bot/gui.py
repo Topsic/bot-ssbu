@@ -675,6 +675,7 @@ class App(ctk.CTk):
             "Niveau": st.level_label if combat else dash,
             "Il fait": st.doing if combat else dash,
             "Bot": (f"{st.bot_char}   {st.bot_percent:.0f} %   {'●' * st.bot_stocks}   (joueur {st.bot_player})"
+                    + (f"   ·   {st.bot_resources}" if st.bot_resources else "")
                     if combat else dash),
             "Toi": f"{st.opp_char}   {st.opp_percent:.0f} %   {'●' * st.opp_stocks}" if combat else dash,
             "Apprentissage": (f"{st.learned} essais · {st.attacks_known} attaques connues"

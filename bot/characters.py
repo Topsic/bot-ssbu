@@ -33,7 +33,7 @@ NAMES = {
 
 # multiplicateur de la portée de remontée (1.0 = moyenne)
 EXCELLENT_RECOVERY = {6, 12, 13, 14, 17, 25, 29, 30, 31, 33, 34, 45, 48, 51, 54, 55, 65, 70, 28,
-                      41, 84, 93}
+                      41, 84, 93, 88}   # 88 : Steve (élytres + blocs)
 POOR_RECOVERY = {11, 18, 24, 26, 27, 52, 60, 61, 62, 67, 68, 71, 75, 85, 92, 2, 23, 46}
 # Spécial côté qui fait avancer en l'air : sert à revenir de loin horizontalement.
 # Fox, Pikachu, Luigi, Captain Falcon, Falco, Ike, Diddy Kong, Sonic, Wolf, Little Mac, Pichu, Joker, Steve

@@ -45,12 +45,23 @@ class Status:
     bot_char: str = ""
     opp_char: str = ""
     bot_player: int = 0
+    bot_resources: str = ""      # Steve : ses ressources, lues par le plugin
     opponent_habits: str = ""
     learned: int = 0
     attacks_known: int = 0
     learning_state: str = ""
     last_report: str = ""
     frames: int = 0
+
+
+def resources_text(materials) -> str:
+    """Ressources de Steve, en court : de quoi faire des blocs d'abord, c'est ce qui le fait remonter."""
+    if not materials:
+        return ""
+    blocks = materials.get("terre", 0) + materials.get("bois", 0) + materials.get("pierre", 0)
+    parts = [f"blocs {blocks}", f"fer {materials.get('fer', 0)}"]
+    parts += [f"{k} {materials[k]}" for k in ("or", "diamant") if materials.get(k)]
+    return " · ".join(parts)
 
 
 def level_for(settings: Settings, skill: float):
@@ -283,6 +294,7 @@ class BotRunner:
                 st.bot_stocks, st.opp_stocks = state.bot.stocks, state.opp.stocks
                 st.bot_char, st.opp_char = self.brain.char.name, self.brain.opp_char.name
                 st.bot_player = self.bot_index + 1
+                st.bot_resources = resources_text(state.bot.materials)
                 st.opponent_habits = self.brain.profile.summary()
                 st.learned = self.learner.updates
                 st.attacks_known = len(self.attacks)

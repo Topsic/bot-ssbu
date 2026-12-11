@@ -197,3 +197,58 @@ def test_block_below_stage_before_ledges_seen_keeps_the_map():
     assert m.floor == 0 and (m.left, m.right) == (left, right)
     m.observe(Fighter(x=70, y=0))                           # au niveau du sol : la scène s'élargit
     assert m.right == 70
+
+
+# --- ressources et remontée -------------------------------------------------------------------
+def mats(blocks=0, fer=0):
+    return {"bois": blocks, "pierre": 0, "terre": 0, "fer": fer, "or": 0, "redstone": 0, "diamant": 0}
+
+
+def test_keeps_blocks_in_reserve_instead_of_covering_the_ledge():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    opp = Fighter(x=110, y=-30, vy=-0.5, grounded=False)
+    t0 = b.tick
+    for i in range(4):
+        b.step(st(Fighter(x=66, facing=1, kind=STEVE, materials=mats(blocks=3)), opp, 200 + i))
+    assert b._ledge_block_at < t0                      # 3 blocs : gardés pour remonter
+
+
+def test_mines_sooner_when_low_on_blocks():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    pads = [b.step(st(Fighter(x=-20, kind=STEVE, materials=mats(blocks=1, fer=5)), Fighter(x=20), 300 + i))
+            for i in range(4)]
+    assert b.doing == "mine" and all(p.b for p in pads)  # 40 de distance suffit quand c'est urgent
+
+
+def test_does_not_mine_while_you_are_offstage():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    for i in range(4):
+        b.step(st(Fighter(x=0, kind=STEVE, materials=mats(blocks=1)), Fighter(x=100, y=-20, grounded=False),
+                  300 + i))
+    assert b.doing != "mine"
+
+
+def test_places_block_early_when_far():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    # loin (dx 60), encore au-dessus du sol : le bloc maintenant, pas au dernier moment
+    pads = [b.step(st(Fighter(x=130, y=15, vy=-0.5, grounded=False, kind=STEVE, jumps_left=1,
+                              materials=mats(blocks=10)), Fighter(x=0), 100 + i)) for i in range(3)]
+    assert any(p.ly < -0.5 and p.b for p in pads), b.doing
+
+
+def test_close_to_ledge_no_block_needed():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    pads = [b.step(st(Fighter(x=85, y=-4, vy=-0.5, grounded=False, kind=STEVE, jumps_left=1,
+                              materials=mats(blocks=10)), Fighter(x=0), 100 + i)) for i in range(3)]
+    assert not any(p.ly < -0.5 and p.b for p in pads), b.doing
+
+
+def test_resources_text():
+    from bot.runner import resources_text
+    assert resources_text(None) == ""
+    assert resources_text(mats(blocks=7, fer=2)) == "blocs 7 · fer 2"
