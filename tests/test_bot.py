@@ -119,6 +119,8 @@ def test_recovers_toward_stage_with_jump_then_up_b():
 
 def test_techs_before_hitting_the_ground():
     brain = Brain(PERFECT, seed=1)
+    for x in (-60.0, 60.0):          # début de match : les persos sont au sol, la map est apprise
+        brain.step(state(Fighter(x=x), Fighter(x=-x)))
     bot = Fighter(x=0.0, y=3.0, vy=-2.0, grounded=False, in_hitstun=True, status=S.DAMAGE_FLY,
                   hitstun_left=10)
     assert run(brain, bot, Fighter(x=30.0)).shield

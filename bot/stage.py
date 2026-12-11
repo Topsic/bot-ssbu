@@ -17,25 +17,67 @@ PLATFORM_BIN = 4.0   # précision horizontale des plateformes apprises
 
 
 class StageModel:
-    def __init__(self, edge: float = 55.0, floor: float = 0.0) -> None:
-        self.edge = edge          # |x| du bord de la scène principale
+    """Bords gauche et droit appris séparément : marche aussi sur les maps décalées ou asymétriques."""
+
+    START_HALF_WIDTH = 35.0   # avant d'avoir vu la map : on suppose une petite scène (remonter trop tôt
+                              # ne coûte rien, remonter trop tard tue)
+
+    def __init__(self, edge: float = START_HALF_WIDTH, floor: float = 0.0) -> None:
+        self.left, self.right = -edge, edge
         self.floor = floor        # hauteur du sol principal
-        self.ledge_seen = False
+        self.floor_seen = False
+        self.ledge_seen = {-1: False, 1: False}
         self._platform_cells: Dict[Tuple[int, int], int] = {}   # (x, y) arrondis -> dernier tick vu
         self._tick = 0
 
+    # -- géométrie déduite -------------------------------------------------
+    @property
+    def center(self) -> float:
+        return (self.left + self.right) / 2
+
+    @property
+    def edge(self) -> float:
+        """Demi-largeur de la scène principale."""
+        return (self.right - self.left) / 2
+
+    def side(self, x: float) -> float:
+        """-1 si x est du côté gauche de la scène, +1 du côté droit."""
+        return 1.0 if x >= self.center else -1.0
+
+    def _extend(self, x: float) -> None:
+        if x < self.left and not self.ledge_seen[-1]:
+            self.left = x
+        if x > self.right and not self.ledge_seen[1]:
+            self.right = x
+
     def observe(self, f: Fighter) -> None:
         self._tick += 1
-        if f.on_ledge and abs(f.x) > 20:
+        if f.on_ledge:
             # un perso accroché pend juste à l'extérieur du bord : c'est la mesure la plus fiable
-            hang = abs(f.x) - 2.0
-            self.edge = max(self.edge, hang) if self.ledge_seen else hang
-            self.ledge_seen = True
-        elif f.grounded and -20 < f.y < self.floor + 6:
-            self.floor = min(self.floor, f.y)       # les plateformes sont plus hautes
-            if abs(f.x) > self.edge:
-                self.edge = abs(f.x)
-        elif f.grounded and f.y >= self.floor + 6:
+            side = self.side(f.x) if (self.right - self.left) > 20 else (1 if f.x >= 0 else -1)
+            hang = f.x - 2.0 * side
+            if side > 0:
+                self.right = hang
+            else:
+                self.left = hang
+            self.ledge_seen[int(side)] = True
+            if not self.floor_seen:
+                self.floor = f.y + 5.0           # le rebord est à hauteur du sol
+            return
+        if not f.grounded:
+            return
+        if not self.floor_seen or f.y < self.floor - 1.0:
+            # premier sol vu ou sol plus bas : le sol principal est le plus bas où l'on se pose.
+            # La scène connue repart de ce pied et s'élargit à mesure que les persos la parcourent.
+            self._platform_cells.clear()
+            if not self.ledge_seen[-1]:
+                self.left = f.x
+            if not self.ledge_seen[1]:
+                self.right = f.x
+            self.floor, self.floor_seen = f.y, True
+        if f.y < self.floor + 6:
+            self._extend(f.x)
+        else:
             key = (round(f.x / PLATFORM_BIN), round(f.y))
             self._platform_cells[key] = self._tick
 
@@ -56,15 +98,20 @@ class StageModel:
         return f.grounded and f.y >= self.floor + 6
 
     # -- questions posées par le cerveau -----------------------------------
+    def over_stage(self, x: float, margin: float = 0.0) -> bool:
+        return self.left - margin <= x <= self.right + margin
+
     def offstage(self, f: Fighter, margin: float = 0.0) -> bool:
-        return (not f.grounded) and (abs(f.x) > self.edge + margin or f.y < self.floor - 8)
+        return (not f.grounded) and (not self.over_stage(f.x, margin) or f.y < self.floor - 8)
 
     def near_edge(self, x: float, margin: float = 12.0) -> bool:
-        return abs(x) > self.edge - margin
+        return x < self.left + margin or x > self.right - margin
 
     def clamp(self, x: float, margin: float = 8.0) -> float:
-        limit = max(5.0, self.edge - margin)
-        return max(-limit, min(limit, x))
+        lo, hi = self.left + margin, self.right - margin
+        if lo > hi:
+            return self.center
+        return max(lo, min(hi, x))
 
     def ledge_x(self, side: float) -> float:
-        return self.edge * (1.0 if side >= 0 else -1.0)
+        return self.right if side >= 0 else self.left

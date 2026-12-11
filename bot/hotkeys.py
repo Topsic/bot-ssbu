@@ -22,10 +22,10 @@ BINDINGS: Dict[str, str] = {
     "1": "level:debutant", "2": "level:facile", "3": "level:moyen",
     "4": "level:difficile", "5": "level:expert", "6": "level:parfait",
     "H": "mode:humain", "A": "mode:coaching", "G": "mode:god",
-    "P": "pause", "O": "overlay",
+    "P": "pause", "O": "overlay", "I": "intangible",
 }
 HELP = ("Ctrl+Maj+1..6 : niveau   Ctrl+Maj+G : God   Ctrl+Maj+H : Human-Like   "
-        "Ctrl+Maj+A : Coaching   Ctrl+Maj+P : pause   Ctrl+Maj+O : overlay")
+        "Ctrl+Maj+A : Coaching   Ctrl+Maj+I : intouchable   Ctrl+Maj+P : pause   Ctrl+Maj+O : overlay")
 
 
 class GlobalHotkeys:

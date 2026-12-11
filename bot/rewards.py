@@ -37,7 +37,7 @@ def exchange_reward(prev_bot: Fighter, prev_opp: Fighter, bot: Fighter, opp: Fig
 
 
 def recovery_potential(f: Fighter, stage: StageModel) -> float:
-    side = 1.0 if f.x >= 0 else -1.0
+    side = stage.side(f.x)
     ledge_x = stage.ledge_x(side)
     d = math.hypot(f.x - ledge_x, f.y - stage.floor)
     deep = f.y < stage.floor - DEATH_DEPTH
@@ -48,7 +48,7 @@ def recovery_step_reward(prev: Fighter, cur: Fighter, stage: StageModel) -> floa
     r = GAMMA * recovery_potential(cur, stage) - recovery_potential(prev, stage)
     if cur.stocks < prev.stocks:
         return r - 3.0
-    if (cur.on_ledge or (cur.grounded and abs(cur.x) <= stage.edge)) and not (
+    if (cur.on_ledge or (cur.grounded and stage.over_stage(cur.x))) and not (
             prev.on_ledge or prev.grounded):
         return r + 1.0
     return r

@@ -26,6 +26,7 @@ class Settings:
     slot: str = "auto"             # "auto", "1" ou "2"
     layout: str = "nintendo"
     taunt: bool = True             # t-bag après avoir pris une vie
+    intangible: bool = False       # Intouchable : le plugin rend le bot intangible (les coups le traversent)
     learning: bool = True          # apprentissage en direct (God Mode et Coaching)
     overlay: bool = True
     hotkeys: bool = True

@@ -132,6 +132,9 @@ HIT = frozenset({
     DAMAGE, DAMAGE_AIR, DAMAGE_FLY, DAMAGE_FLY_ROLL, DAMAGE_FLY_METEOR,
     DAMAGE_FALL, THROWN,
 })
+# Culbute après une éjection : le jeu y reste tant qu'on n'agit pas, mais on PEUT agir dès que le
+# hitstun est fini (sauter, haut+B, attaquer...). Ne pas confondre avec le hitstun lui-même.
+TUMBLE = frozenset({DAMAGE_FLY, DAMAGE_FLY_ROLL, DAMAGE_FLY_METEOR, DAMAGE_FALL})
 KNOCKED_DOWN = frozenset({DOWN, DOWN_WAIT})
 STUNNED = frozenset({FURAFURA, FURAFURA_STAND, SHIELD_BREAK_FLY, SHIELD_BREAK_FALL,
                      SHIELD_BREAK_DOWN})

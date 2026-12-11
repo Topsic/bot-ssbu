@@ -125,7 +125,8 @@ class App(ctk.CTk):
 
         toggles = ctk.CTkFrame(tab, fg_color="transparent")
         toggles.pack(fill="x", pady=6)
-        for i, (key, text) in enumerate([("taunt", "T-bag après une vie prise"),
+        for i, (key, text) in enumerate([("intangible", "Intouchable (les coups le traversent)"),
+                                         ("taunt", "T-bag après une vie prise"),
                                          ("learning", "Apprend tes habitudes"),
                                          ("overlay", "Overlay en jeu"),
                                          ("hotkeys", "Raccourcis clavier")]):
@@ -133,6 +134,8 @@ class App(ctk.CTk):
             sw = ctk.CTkSwitch(toggles, text=text, variable=var,
                                command=lambda k=key, v=var: self._set(k, v.get()))
             sw.grid(row=i // 2, column=i % 2, sticky="w", padx=4, pady=3)
+            if key == "intangible":
+                self._intangible_var = var
 
         buttons = ctk.CTkFrame(tab, fg_color="transparent")
         buttons.pack(fill="x", pady=8)
@@ -292,6 +295,9 @@ class App(ctk.CTk):
             event = self.hotkeys.events.get()
             if event == "pause":
                 self.runner.toggle_pause()
+            elif event == "intangible":
+                self._set("intangible", not self.settings.intangible)
+                self._intangible_var.set(self.settings.intangible)
             elif event == "overlay":
                 self._set("overlay", not self.settings.overlay)
             elif event.startswith("level:"):

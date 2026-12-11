@@ -261,3 +261,44 @@ def getup_attack() -> Action:
 
 def getup() -> Action:
     return Action("relevé", _seq((Pad(ly=1.0), 2), (NEUTRAL, 2)), interruptible=False)
+
+
+# --- techniques « de fou » (style Fou) --------------------------------------------
+def dash_dance(d: float, times: int = 3) -> Action:
+    """Course avant / arrière très rapide : illisible pour l'adversaire."""
+    frames: List[Pad] = []
+    for i in range(times):
+        frames += _seq((Pad(lx=d if i % 2 == 0 else -d), 4))
+    return Action("dash dance", frames)
+
+
+def rar_bair(d: float) -> Action:
+    """RAR : on court à l'opposé, on se retourne en sautant et on frappe en arrière (bair) vers la cible."""
+    frames = _seq((Pad(lx=-d), 5), (Pad(lx=d), 1), (Pad(jump=True, lx=d), 1), (Pad(lx=d), 3),
+                  (Pad(lx=d, cx=d), 2), (Pad(lx=d), 10), (Pad(lx=d, ly=-1.0), 2), (NEUTRAL, 3))
+    return Action("RAR bair", frames, interruptible=False)
+
+
+def double_nair(drift_dir: float) -> Action:
+    """Saut court + deux nairs avant de retomber."""
+    frames = _seq((Pad(jump=True), 1), (Pad(lx=drift_dir), 2), (Pad(lx=drift_dir, a=True), 1),
+                  (Pad(lx=drift_dir), 11), (Pad(lx=drift_dir, a=True), 1), (Pad(lx=drift_dir), 8),
+                  (Pad(lx=drift_dir, ly=-1.0), 2), (NEUTRAL, 3))
+    return Action("double nair", frames, interruptible=False)
+
+
+def jc_usmash(d: float, run: int = 6) -> Action:
+    """Course puis smash haut annulé par le saut (JC up smash) : le smash part en glissant."""
+    frames = _seq((Pad(lx=d), run), (Pad(jump=True), 1), (Pad(cy=1.0), 3), (NEUTRAL, 2))
+    return Action("JC smash haut", frames, interruptible=False)
+
+
+def ff_dair(d: float) -> Action:
+    """Saut complet, dair et fast fall : on s'écrase sur l'adversaire."""
+    frames = _seq((Pad(jump=True, lx=0.5 * d), 6), (Pad(lx=0.5 * d), 6), (Pad(lx=0.3 * d, cy=-1.0), 2),
+                  (Pad(lx=0.3 * d), 2), (Pad(lx=0.3 * d, ly=-1.0), 3), (Pad(lx=0.3 * d), 10), (NEUTRAL, 2))
+    return Action("dair fast fall", frames, interruptible=False)
+
+
+def taunt() -> Action:
+    return Action("nargue", _seq((Pad(taunt=True), 2), (NEUTRAL, 2)), interruptible=False)

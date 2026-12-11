@@ -89,7 +89,7 @@ class RawPacket(ctypes.LittleEndianStructure):
         ("magic", ctypes.c_char * 8), ("version", ctypes.c_uint32),
         ("frame_count", ctypes.c_uint32), ("is_in_match", ctypes.c_uint8),
         ("is_training_mode", ctypes.c_uint8), ("player_count", ctypes.c_uint8),
-        ("_pad_header", ctypes.c_uint8),
+        ("commands", ctypes.c_uint8),       # écrit par le bot : bit N = joueur N+1 intangible
         ("stage", RawStage),
         ("fighters", RawFighter * 2),
     ]
@@ -97,6 +97,7 @@ class RawPacket(ctypes.LittleEndianStructure):
 
 PACKET_SIZE = ctypes.sizeof(RawPacket)
 FRAME_COUNT_OFFSET = RawPacket.frame_count.offset
+COMMANDS_OFFSET = RawPacket.commands.offset
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +153,7 @@ class Fighter:
 
     @property
     def can_act(self) -> bool:
-        return not (self.in_hitstun or self.status in S.HIT or self.status in S.CAPTURED
+        return not (self.in_hitstun or self.status == S.THROWN or self.status in S.CAPTURED
                     or self.status in S.STUNNED or self.status in S.NOT_IN_PLAY)
 
     @property
