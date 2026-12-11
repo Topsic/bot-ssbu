@@ -161,7 +161,7 @@ class MenuPilot:
         picked = not choice or choice not in knowledge.tiles
         if choice and choice not in knowledge.tiles:
             self.log(f"Menus : la case « {choice} » n'est pas marquée (onglet Menus, étape 2) : il garde son perso")
-        elif choice and knowledge.cursor_rgb is None:
+        elif choice and not knowledge.has_hand():
             picked = True
             self.log("Menus : son curseur n'est pas marqué (onglet Menus, étape 2) : il garde son perso")
         unknown_since = None

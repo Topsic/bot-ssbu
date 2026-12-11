@@ -117,3 +117,44 @@ def test_never_looks_at_the_ryujinx_console():
     assert is_game_window("Ryujinx 1.4.0 - Super Smash Bros. Ultimate v13.0.3", "Avalonia-1234")
     found = [(1, "Ryujinx 1.4.0"), (2, "Ryujinx 1.4.0 - Super Smash Bros. Ultimate v13.0.3")]
     assert pick_game_window(found) == 2
+
+
+class GloveGame(FakeGame):
+    """Comme dans Smash : les mains sont des gants BLANCS, seul le badge change (P1 rouge, P2 bleu),
+    et les noms des persos sont écrits en blanc."""
+
+    def capture(self):
+        if self.screen == "resultats":
+            return super().capture()
+        img = Image.new("RGB", (640, 360), (200, 120, 170))
+        d = ImageDraw.Draw(img)
+        for i in range(10):
+            d.rectangle((i * 64 + 6, 60, i * 64 + 50, 66), fill=(255, 255, 255))      # noms en blanc
+        self._glove(d, (0.2, 0.75), (220, 40, 40))                                    # main P1, immobile
+        self._glove(d, tuple(self.cursor), (40, 110, 230))                            # main du bot
+        return img
+
+    @staticmethod
+    def _glove(d, pos, badge):
+        x, y = pos[0] * 640, pos[1] * 360
+        d.rectangle((x - 3, y, x + 3, y + 10), fill=(250, 250, 250))                  # doigt
+        d.ellipse((x - 14, y + 8, x + 14, y + 34), fill=(245, 248, 255))              # paume
+        d.rectangle((x - 6, y + 16, x + 6, y + 26), fill=badge)                        # badge
+
+
+def test_finds_its_white_glove_among_white_text_and_other_gloves():
+    game = GloveGame()
+    game.screen = "selection"
+    img = game.capture()
+    k = MenuKnowledge()
+    assert k.teach_cursor(img, game.cursor[0], game.cursor[1]) and k.hand is not None
+    found = k.cursor(img)
+    assert abs(found[0] - game.cursor[0]) < 0.01 and abs(found[1] - game.cursor[1]) < 0.02
+    k.screens["selection"] = signature(img)
+    game.screen = "resultats"
+    k.screens["resultats"] = signature(game.capture())
+    k.tiles["aleatoire"] = list(game.tile)
+    pilot = MenuPilot(game, lambda: False, lambda m: None)
+    pilot._sleep = lambda s: True
+    assert pilot.navigate(k, "aleatoire", lambda: game.in_match, capture=game.capture, timeout=10)
+    assert abs(game.picked[0] - game.tile[0]) < 0.03 and abs(game.picked[1] - game.tile[1]) < 0.04

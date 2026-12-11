@@ -387,8 +387,8 @@ class App(ctk.CTk):
 
         body, self.step2_state = self._step(
             tab, 2, "Marque son curseur et la case « ? »",
-            "Sur la sélection des persos, ouvre une capture et clique sur le bout du doigt du curseur du bot, "
-            "puis sur la case aléatoire (et sur d'autres persos si tu veux lui en imposer un).")
+            "Sur la sélection des persos, ouvre une capture et clique sur le bout du doigt de la main du bot "
+            "(le gant avec « P2 »), puis sur la case « ? » (et sur d'autres persos si tu veux lui en imposer un).")
         ctk.CTkButton(body, text="Ouvrir la capture", height=34, command=self._open_marker).pack(anchor="w")
 
         body, self.step3_state = self._step(tab, 3, "Choisis son perso et teste",
@@ -444,13 +444,13 @@ class App(ctk.CTk):
         screen = {"resultats": "les résultats", "selection": "la sélection des persos"}.get(name or "", name)
         seen = (f"Écran reconnu : {screen} (écart {dist:.0f}, limite {vision.SAME_SCREEN:.0f})" if name
                 else f"Écran PAS reconnu (le plus proche est à {dist:.0f}, limite {vision.SAME_SCREEN:.0f})")
-        cur = (f"{len(hands)} tache(s) de la couleur de sa main (cercles rouges)" if k.cursor_rgb
-               else "couleur de sa main pas encore marquée (étape 2)")
+        cur = ((f"sa main : trouvée (cercle rouge)" if hands else "sa main : PAS trouvée") if k.has_hand()
+               else "sa main n'est pas encore marquée (étape 2)")
         self.menus_msg.configure(text=f"{seen}\n{cur}\nImage : {path}", text_color=GREY)
 
     def _menus_can_pick(self) -> bool:
         k = self.menus
-        return k.ready() and k.cursor_rgb is not None and self.settings.char_choice in k.tiles
+        return k.ready() and k.has_hand() and self.settings.char_choice in k.tiles
 
     @staticmethod
     def _choice_label(value: str) -> str:
@@ -469,7 +469,7 @@ class App(ctk.CTk):
             base = btn.cget("text").removeprefix("✓ ")
             btn.configure(text=("✓ " + base) if name in k.screens else base)
         s1 = done if k.ready() else todo
-        s2 = done if k.cursor_rgb and k.tiles else todo
+        s2 = done if k.has_hand() and k.tiles else todo
         s3 = ("prêt", GREEN) if s1 is done and s2 is done else ("en attente des étapes 1 et 2", GREY)
         for label, (text, color) in ((self.step1_state, s1), (self.step2_state, s2), (self.step3_state, s3)):
             label.configure(text=text, text_color=color)

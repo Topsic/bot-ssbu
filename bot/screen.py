@@ -188,6 +188,81 @@ def find_blobs(img, rgb: Tuple[int, int, int], tol: float = CURSOR_TOLERANCE,
     return blobs
 
 
+# ---------------------------------------------------------------- la main du bot, par sa forme
+WORK = (320, 180)          # résolution de travail pour chercher la main
+HAND_BOX = (-18, -8, 18, 30)   # zone retenue autour du bout du doigt : le gant est surtout en dessous
+HAND_MAX_DIFF = 38.0       # écart moyen (0-255) au-delà duquel ce n'est pas la main
+
+
+def _work(img):
+    import numpy as np
+    return np.asarray(img.convert("RGB").resize(WORK, Image.BILINEAR), dtype=np.float32)
+
+
+def learn_hand(img, fx: float, fy: float) -> Optional[dict]:
+    """Retient la forme du gant du bot autour du point cliqué (le bout de son doigt).
+
+    Le gant est blanc : on ne garde que ses pixels clairs et peu colorés. Le fond (cases roses,
+    panneau bleu) change selon où est la main ; il n'entre pas dans la comparaison."""
+    import numpy as np
+    a = _work(img)
+    h, w, _ = a.shape
+    cx, cy = int(round(fx * w)), int(round(fy * h))
+    x0, y0, x1, y1 = cx + HAND_BOX[0], cy + HAND_BOX[1], cx + HAND_BOX[2], cy + HAND_BOX[3]
+    if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(w, x1), min(h, y1)
+    patch = a[y0:y1, x0:x1]
+    bright = patch.mean(axis=2)
+    sat = patch.max(axis=2) - patch.min(axis=2)
+    white = (bright > 175) & (sat < 75)
+    # + ce qui est entouré par le gant (son badge « P2 », de la couleur du joueur) : c'est ce qui
+    # distingue sa main de celle des autres joueurs, toutes blanches aussi
+    def enclosed(m, axis):
+        before = np.maximum.accumulate(m, axis=axis)
+        after = np.flip(np.maximum.accumulate(np.flip(m, axis=axis), axis=axis), axis=axis)
+        return before & after
+    mask = white | (enclosed(white, 0) & enclosed(white, 1))
+    ys, xs = np.nonzero(mask)
+    if len(ys) < 30 or len(ys) > 0.5 * mask.size:
+        return None          # rien de clair, ou tout est clair (un fond, pas un gant)
+    if len(ys) > 220:        # assez de points pour reconnaître la forme, sans ralentir la recherche
+        keep = np.linspace(0, len(ys) - 1, 220).round().astype(int)
+        ys, xs = ys[keep], xs[keep]
+    return {"dx": (xs + x0 - cx).tolist(), "dy": (ys + y0 - cy).tolist(),
+            "rgb": patch[ys, xs].round().astype(int).tolist()}
+
+
+def find_hand(img, hand: dict, near: Optional[Tuple[float, float]] = None,
+              radius: float = 0.2) -> Optional[Tuple[float, float, float]]:
+    """Où est le bout du doigt du bot : (x, y, écart). None si rien ne ressemble assez au gant."""
+    import numpy as np
+    a = _work(img)
+    h, w, _ = a.shape
+    dx, dy = np.array(hand["dx"]), np.array(hand["dy"])
+    rgb = np.array(hand["rgb"], dtype=np.float32)
+    # positions possibles du doigt : le gant entier doit tenir dans l'image
+    xmin, xmax = -dx.min(), w - 1 - dx.max()
+    ymin, ymax = -dy.min(), h - 1 - dy.max()
+    if near is not None:
+        xmin = max(xmin, int((near[0] - radius) * w))
+        xmax = min(xmax, int((near[0] + radius) * w))
+        ymin = max(ymin, int((near[1] - radius * 16 / 9) * h))
+        ymax = min(ymax, int((near[1] + radius * 16 / 9) * h))
+    if xmax < xmin or ymax < ymin:
+        return None
+    acc = np.zeros((ymax - ymin + 1, xmax - xmin + 1), dtype=np.float32)
+    for i in range(len(dx)):
+        win = a[ymin + dy[i]: ymax + dy[i] + 1, xmin + dx[i]: xmax + dx[i] + 1]
+        acc += np.abs(win - rgb[i]).sum(axis=2)
+    acc /= 3 * len(dx)
+    iy, ix = np.unravel_index(int(acc.argmin()), acc.shape)
+    score = float(acc[iy, ix])
+    if score > HAND_MAX_DIFF:
+        return None
+    return (ix + xmin) / w, (iy + ymin) / h, score
+
+
 def sample_color(img, fx: float, fy: float, radius: int = 3) -> Tuple[int, int, int]:
     w, h = img.size
     cx, cy = int(fx * w), int(fy * h)
@@ -203,6 +278,10 @@ class MenuKnowledge:
     cursor_rgb: Optional[List[int]] = None
     cursor_offset: List[float] = field(default_factory=lambda: [0.0, 0.0])   # tache -> bout du doigt
     tiles: Dict[str, List[float]] = field(default_factory=dict)        # "aleatoire", "Mario"... -> (x, y)
+    hand: Optional[dict] = None          # forme du gant du bot (voir learn_hand)
+
+    def has_hand(self) -> bool:
+        return self.hand is not None or self.cursor_rgb is not None
 
     def classify(self, img) -> Tuple[Optional[str], float]:
         if not self.screens or img is None:
@@ -212,6 +291,9 @@ class MenuKnowledge:
         return (name if dist < SAME_SCREEN else None), dist
 
     def cursor(self, img) -> Optional[Tuple[float, float]]:
+        if self.hand is not None and img is not None:
+            found = find_hand(img, self.hand)
+            return (found[0], found[1]) if found else None
         if self.cursor_rgb is None or img is None:
             return None
         spot = find_color(img, tuple(self.cursor_rgb))
@@ -221,13 +303,20 @@ class MenuKnowledge:
 
     def cursor_candidates(self, img) -> List[Tuple[float, float]]:
         """Tout ce qui a la couleur du curseur (la main ET le jeton), décalage du doigt compris."""
+        if self.hand is not None and img is not None:
+            found = find_hand(img, self.hand)
+            return [(found[0], found[1])] if found else []
         if self.cursor_rgb is None or img is None:
             return []
         ox, oy = self.cursor_offset
         return [(x + ox, y + oy) for x, y, _n in find_blobs(img, tuple(self.cursor_rgb))]
 
     def teach_cursor(self, img, fx: float, fy: float) -> bool:
-        """Tu as cliqué sur le bout du doigt du curseur du bot : on retient sa couleur et le décalage."""
+        """Tu as cliqué sur le bout du doigt du curseur du bot : on retient la forme de son gant."""
+        hand = learn_hand(img, fx, fy)
+        if hand is not None:
+            self.hand = hand
+            return True
         self.cursor_rgb = list(sample_color(img, fx, fy))
         spot = find_color(img, tuple(self.cursor_rgb))
         if spot is None:

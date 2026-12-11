@@ -9,6 +9,7 @@ dependencies = [
     "vgamepad>=0.1 ; sys_platform == 'win32'",
     "customtkinter>=5.2",
     "pillow>=10",
+    "numpy>=1.26",
 ]
 
 [dependency-groups]
