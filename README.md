@@ -134,6 +134,7 @@ Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames d
 | Le bot ne bouge pas | Le joueur 2 doit être réglé sur "Joueur" (pas ORD), et `Xbox 360 Controller` assigné au joueur 2 dans Ryujinx. |
 | Attaque et spécial inversés | Dans la fenêtre du bot, passe *Boutons* de `nintendo` à `xbox`. |
 | Le bot joue le mauvais perso (toi !) | Laisse *Le bot joue en* sur « Détection automatique », ou choisis le bon numéro. |
+| Le bot ne remonte pas / ne bouge pas quand il est éjecté | Presque toujours : la manette du bot n'est pas assignée au Joueur 2 dans Ryujinx (la fenêtre du bot affiche alors ⚠ en haut de l'onglet Jouer). Si tout est vert et qu'il ne remonte quand même pas, envoie `%APPDATA%\BotSSBU\trace.csv` : c'est la « boîte noire » des 2 dernières minutes (ce que le bot voit et appuie à chaque frame). |
 | Une erreur s'affiche / le bot plante | Les détails sont notés dans `%APPDATA%\BotSSBU\erreurs.log`. Envoie ce fichier (ou une capture d'écran) pour qu'on corrige. |
 | Je veux remettre l'apprentissage à zéro | Supprime `%APPDATA%\BotSSBU\apprentissage.json`. |
 | Erreur de permission | Si Ryujinx tourne en administrateur, lance aussi le bot en administrateur. |

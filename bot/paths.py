@@ -25,6 +25,7 @@ SETTINGS_FILE = "reglages.json"
 LEARNER_FILE = "apprentissage.json"
 REPORTS_DIR = "bilans"
 ERRORS_FILE = "erreurs.log"
+TRACE_FILE = "trace.csv"
 
 
 def log_error(where: str) -> Path:

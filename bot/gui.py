@@ -67,6 +67,8 @@ class App(ctk.CTk):
         self.hotkeys = GlobalHotkeys() if self.settings.hotkeys else None
         self.overlay: Overlay | None = None
         self._report_pending: str | None = None
+        self._failed_checks: list = []
+        self._next_check = time.monotonic() + 10
         self._ui_queue: "queue.Queue" = queue.Queue()   # les threads passent par ici pour toucher l'interface
 
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -141,7 +143,7 @@ class App(ctk.CTk):
                                        command=self.runner.toggle_pause)
         self.pause_btn.pack(side="left")
 
-        self.live = ctk.CTkLabel(tab, text="", justify="left", anchor="w", font=("Consolas", 13))
+        self.live = ctk.CTkLabel(tab, text="", justify="left", anchor="w", font=("Consolas", 13), wraplength=540)
         self.live.pack(fill="x", pady=4)
 
     def _set(self, key: str, value) -> None:
@@ -207,6 +209,7 @@ class App(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     def _show_checks(self, results) -> None:
+        self._failed_checks = [c for c in results if not c.ok and c.name != "Ryujinx lancé"]
         for w in self.checks_box.winfo_children():
             w.destroy()
         for c in results:
@@ -303,6 +306,9 @@ class App(ctk.CTk):
         while not self._ui_queue.empty():
             self._ui_queue.get()()
         self._handle_hotkeys()
+        if time.monotonic() > self._next_check:     # Ryujinx a pu être réglé entre-temps
+            self._next_check = time.monotonic() + 10
+            self._refresh_checks()
         st = self.runner.status
         if st.running and st.paused:
             pill, color = "  PAUSE  ", ORANGE
@@ -318,7 +324,8 @@ class App(ctk.CTk):
                                  hover_color="#c0392b" if st.running else "#27ae60")
         self.pause_btn.configure(text="▶ Reprendre" if st.paused else "⏸ Pause")
 
-        lines = [f"Manette : {self.gamepad.message}", f"État    : {st.message}"]
+        lines = [f"⚠ {c.name} : NON - {c.detail}" for c in self._failed_checks]
+        lines += [f"Manette : {self.gamepad.message}", f"État    : {st.message}"]
         if st.running and st.message == "En combat":
             lines += [
                 f"Niveau  : {st.level_label}",
