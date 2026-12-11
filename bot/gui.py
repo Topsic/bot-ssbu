@@ -86,6 +86,7 @@ class App(ctk.CTk):
         self.hotkeys = GlobalHotkeys() if self.settings.hotkeys else None
         self.overlay: Overlay | None = None
         self._overlay_visible = self.settings.overlay
+        self._calibrating: list | None = None
         self._report_pending: str | None = None
         self._failed_checks: list = []
         self._next_check = time.monotonic() + 10
@@ -98,7 +99,7 @@ class App(ctk.CTk):
                                  font=("Segoe UI", 12, "bold"))
         self.pill.pack(side="right")
 
-        tabs = ctk.CTkTabview(self)
+        tabs = self.tabs = ctk.CTkTabview(self)
         tabs.pack(fill="both", expand=True, padx=12, pady=8)
         self._build_play(tabs.add("Jouer"))
         self._build_checks(tabs.add("Vérifications"))
@@ -149,7 +150,9 @@ class App(ctk.CTk):
                                          ("taunt", "T-bag après une vie prise"),
                                          ("learning", "Apprend tes habitudes"),
                                          ("overlay", "Overlay en jeu"),
-                                         ("hotkeys", "Raccourcis clavier")]):
+                                         ("hotkeys", "Raccourcis clavier"),
+                                         ("auto_rematch", "Nouvelle partie automatique"),
+                                         ("random_char", "Perso au hasard (voir Vérifications)")]):
             var = ctk.BooleanVar(value=getattr(s, key))
             sw = ctk.CTkSwitch(toggles, text=text, variable=var,
                                command=lambda k=key, v=var: self._set(k, v.get()))
@@ -224,6 +227,20 @@ class App(ctk.CTk):
         ctk.CTkButton(row, text="A", width=36, command=lambda: self._pulse(Pad(a=True))).pack(side="left", padx=2)
         ctk.CTkButton(row, text="B", width=36, command=lambda: self._pulse(Pad(b=True))).pack(side="left", padx=2)
 
+        # --- perso au hasard : on montre une fois au bot où est la case « ? »
+        rnd = ctk.CTkFrame(menu, fg_color="transparent")
+        rnd.pack(pady=(4, 8))
+        ctk.CTkLabel(rnd, text="Perso au hasard : 1) Départ  2) flèches jusqu'à la case « ? »  3) Enregistrer",
+                     text_color=GREY).pack()
+        btns = ctk.CTkFrame(rnd, fg_color="transparent")
+        btns.pack(pady=3)
+        ctk.CTkButton(btns, text="1. Départ (coin)", width=120, command=self._calib_start).pack(side="left", padx=3)
+        ctk.CTkButton(btns, text="3. Enregistrer", width=110, command=self._calib_save).pack(side="left", padx=3)
+        ctk.CTkButton(btns, text="Tester", width=80, command=self._calib_test).pack(side="left", padx=3)
+        self.calib_msg = ctk.CTkLabel(rnd, text=("Trajet enregistré" if self.settings.random_path
+                                                 else "Aucun trajet enregistré"), text_color=GREY)
+        self.calib_msg.pack()
+
     def _refresh_checks(self) -> None:
         def work() -> None:
             slot = None if self.settings.slot == "auto" else int(self.settings.slot)
@@ -260,12 +277,40 @@ class App(ctk.CTk):
     def _pulse(self, pad: Pad, duration: float = 0.08) -> None:
         if self.runner.status.running:
             return  # pendant un combat, c'est le bot qui tient la manette
+        if self._calibrating is not None and (pad.lx or pad.ly):
+            self._calibrating.append([pad.lx, pad.ly, duration])
+            self.calib_msg.configure(text=f"Trajet : {len(self._calibrating)} déplacements")
 
         def run() -> None:
             self.gamepad.send(pad)
             time.sleep(duration)
             self.gamepad.send(NEUTRAL)
         threading.Thread(target=run, daemon=True).start()
+
+    def _menu_pilot(self):
+        from .menus import MenuPilot
+        return MenuPilot(self.gamepad, lambda: self.runner.status.running, lambda m: None)
+
+    def _calib_start(self) -> None:
+        if self.runner.status.running:
+            return
+        self._calibrating = []
+        self.calib_msg.configure(text="Curseur ramené dans le coin... puis utilise les flèches")
+        threading.Thread(target=lambda: self._menu_pilot().home_cursor(), daemon=True).start()
+
+    def _calib_save(self) -> None:
+        if not self._calibrating:
+            self.calib_msg.configure(text="Clique d'abord sur « 1. Départ », puis sur les flèches")
+            return
+        self._set("random_path", self._calibrating)
+        self.calib_msg.configure(text=f"Enregistré ({len(self._calibrating)} déplacements)")
+        self._calibrating = None
+
+    def _calib_test(self) -> None:
+        if self.runner.status.running or not self.settings.random_path:
+            return
+        path = list(self.settings.random_path)
+        threading.Thread(target=lambda: self._menu_pilot().pick_random(path), daemon=True).start()
 
     def _join(self) -> None:
         def run() -> None:
@@ -294,7 +339,7 @@ class App(ctk.CTk):
     def _build_help(self, tab) -> None:
         text = (
             "1. Onglet Vérifications : tout doit être vert (bouton Réparer sinon).\n"
-            "2. Dans Ryujinx, la manette du joueur du bot = « Xbox 360 Controller ».\n"
+            "2. Dans Ryujinx, la manette du joueur du bot = « XInput Controller ».\n"
             "3. Lance un combat (case du bot sur Joueur, pas ORD).\n"
             "4. Clique sur DÉMARRER : le bot trouve tout seul quel joueur il est.\n\n"
             "Modes :\n"
@@ -322,6 +367,7 @@ class App(ctk.CTk):
                 self._toggle_overlay()
             elif event == "startstop":
                 self._toggle_run()
+
             elif event.startswith("level:"):
                 self.settings.mode = "niveau"
                 self._set("level", event.split(":")[1])
@@ -361,7 +407,8 @@ class App(ctk.CTk):
                 f"Bot (J{st.bot_player}) : {st.bot_char:<14} {st.bot_percent:5.0f}%  {'●' * st.bot_stocks}",
                 f"Toi       : {st.opp_char:<14} {st.opp_percent:5.0f}%  {'●' * st.opp_stocks}",
                 f"Habitudes repérées : {st.opponent_habits}",
-                f"Apprentissage : {st.learned} essais analysés   |   {st.fps:4.1f} images/s",
+                f"Apprentissage : {st.learned} essais analysés   |   {st.attacks_known} attaques connues"
+                f"   |   {st.fps:4.1f} images/s",
             ]
         self.live.configure(text="\n".join(lines))
 
@@ -371,6 +418,7 @@ class App(ctk.CTk):
             self.report_box.delete("1.0", "end")
             self.report_box.insert("end", report)
             self.report_box.configure(state="disabled")
+            self.tabs.set("Bilan")              # le bilan s'affiche tout seul à la fin du match
 
         self._update_overlay(st)
         self.after(100, self._tick)

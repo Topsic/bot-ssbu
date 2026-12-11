@@ -55,7 +55,7 @@ flowchart LR
     DIFF["difficulty.py / dda.py\nréaction, erreurs, niveau"] --> BRAIN
     LEARN["learner.py\nQ(situation, option)"] <--> BRAIN
     BRAIN -- "Pad (sticks + boutons)" --> PAD["gamepad.py\nvgamepad -> ViGEmBus"]
-    PAD -- "Xbox 360 Controller" --> Ryujinx
+    PAD -- "XInput Controller" --> Ryujinx
     BRAIN --> STATS["stats.py\nbilan + conseils"]
     GUI["gui.py + overlay\n+ raccourcis"] <--> RUNNER["runner.py"]
     RUNNER --- READER & BRAIN & PAD

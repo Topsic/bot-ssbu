@@ -97,7 +97,7 @@ def run_checks(gamepad_active: bool, data_dir_override: str = "", bot_player: Op
     if bot_player:
         conf = player_configured(data_dir, bot_player)
         detail = {True: "une manette est assignée",
-                  False: f"dans Ryujinx : Paramètres > Entrées > Joueur {bot_player} > Xbox 360 Controller",
+                  False: f"dans Ryujinx : Paramètres > Entrées > Joueur {bot_player} > XInput Controller",
                   None: "impossible à vérifier (Config.json introuvable)"}[conf]
         checks.append(Check(f"Joueur {bot_player} configuré dans Ryujinx", conf is not False, detail))
     return checks

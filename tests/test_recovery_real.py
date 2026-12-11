@@ -210,3 +210,127 @@ def test_angled_up_b_points_at_the_ledge():
     flat = A.up_b(1.0, 0.9).frames[0]
     steep = A.up_b(1.0, 0.1).frames[0]
     assert flat.lx > steep.lx and flat.b and steep.b
+
+
+def test_no_stick_drift_on_unused_axis():
+    brain = Brain(get_level("humain"), seed=9)
+    for _ in range(2000):
+        pad = brain._noise(A_pad(ly=-1.0))
+        assert pad.lx == 0.0
+        pad = brain._noise(A_pad(lx=1.0))
+        assert pad.ly == 0.0 and pad.lx > 0
+        assert brain._noise(A_pad()).lx == 0.0
+
+
+def A_pad(**kw):
+    from bot.gamepad import Pad
+    return Pad(**kw)
+
+
+# --- mémoire des attaques -----------------------------------------------------
+def _fsmash_frames(x=10.0, facing=-1.0, kind=2):
+    """Smash avant de Link vers la gauche : démarrage 12 frames, hitbox jusqu'à 22 devant lui."""
+    from bot.telemetry import Hitbox
+    out = []
+    for f in range(1, 25):
+        hbs = []
+        if 12 <= f <= 15:
+            hbs = [Hitbox(damage=17, angle=361, radius=5, x1=x + facing * 6, y1=8, x2=x + facing * 17, y2=8)]
+        out.append(Fighter(x=x, facing=facing, kind=kind, status=S.ATTACK_S4, action_frame=float(f),
+                           end_frame=45, hitboxes=hbs))
+    return out
+
+
+def test_attack_book_learns_reach_and_startup(tmp_path):
+    from bot.attackbook import AttackBook
+    book = AttackBook()
+    for f in _fsmash_frames():
+        book.observe(f)
+    info = book.get(2, S.ATTACK_S4)
+    assert info.startup == 12 and info.front == pytest.approx(22) and info.damage == 17
+    assert book.get(2, S.ATTACK_S4_HOLD) is info            # la charge = même attaque
+    book.save(tmp_path / "a.json")
+    assert len(AttackBook.load(tmp_path / "a.json")) == 1
+
+
+def test_known_attack_is_blocked_before_its_hitbox_appears():
+    from bot.attackbook import AttackBook
+    book = AttackBook()
+    for f in _fsmash_frames():
+        book.observe(f)
+    brain = Brain(PERFECT, seed=1, attacks=book)
+    learn_stage(brain, -70, 70, 0)
+    frames = _fsmash_frames()
+    reacted_at = None
+    for i, opp in enumerate(frames[:12]):              # aucune hitbox pendant ces frames
+        pad = brain.step(st(Fighter(x=-2.0), replace_hit(opp), 300 + i))
+        if pad.shield and reacted_at is None:
+            reacted_at = i + 1
+    assert reacted_at is not None and reacted_at < 12, reacted_at
+    out_of_range = Brain(PERFECT, seed=1, attacks=book)
+    learn_stage(out_of_range, -70, 70, 0)
+    for i, opp in enumerate(frames[:11]):
+        assert not out_of_range.step(st(Fighter(x=-40.0), replace_hit(opp), 300 + i)).shield
+
+
+def replace_hit(f):
+    from dataclasses import replace
+    return replace(f, hitboxes=[])
+
+
+def test_punishes_or_escapes_a_charging_smash():
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    brain.step(st(Fighter(x=0), Fighter(x=9, status=S.ATTACK_S4_HOLD, facing=-1), 300))
+    assert brain.doing in ("chope", "jab", "course", "bouclier (smash chargé)")
+
+
+# --- bilan de fin de match ---------------------------------------------------
+class _EndingReader:
+    """Faux Ryujinx : 700 frames de combat puis plus rien (écran des résultats)."""
+
+    def __init__(self, bot_index=1):
+        self.bot_index, self.address, self.n = bot_index, 1, 0
+
+    def wait_next_frame(self, timeout=0.25):
+        import time as _t
+        self.n += 1
+        if self.n > 700:
+            _t.sleep(0.01)
+            return None
+        opp = Fighter(x=20, percent=self.n / 10, stocks=3 if self.n < 400 else 2)
+        return st(Fighter(x=-20, stocks=3), opp, self.n)
+
+    def read(self):
+        return None
+
+    def set_intangible(self, *a):
+        return True
+
+    def close(self):
+        pass
+
+
+def test_report_is_written_when_frames_stop(tmp_path, monkeypatch):
+    import time as _t
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    class Pad_:
+        active, message = True, ""
+        def send(self, p): pass
+        def release(self): pass
+        def press_raw(self, *b): pass
+
+    reports = []
+    runner = BotRunner(Settings(slot="2", learning=False), Pad_(), reader_factory=lambda i: _EndingReader(i),
+                       on_report=reports.append)
+    runner.start()
+    deadline = _t.monotonic() + 15
+    while not reports and _t.monotonic() < deadline:
+        _t.sleep(0.05)
+    runner.stop()
+    assert reports, runner.status.message
+    assert "Vainqueur : bot" in reports[0]
+    assert list((tmp_path / "BotSSBU" / "bilans").glob("match_*.txt"))

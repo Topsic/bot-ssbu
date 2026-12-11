@@ -106,12 +106,20 @@ class MatchStats:
             out.append("Rien de flagrant : continue comme ça, ou monte la difficulté !")
         return out
 
+    def _likely_winner(self) -> str:
+        """Le jeu n'a pas montré la dernière vie tomber (fin par le temps, abandon...) : on compare."""
+        if self.bot.stocks_lost != self.you.stocks_lost:
+            return "bot" if self.you.stocks_lost > self.bot.stocks_lost else "toi"
+        if self._prev is not None and abs(self._prev.bot.percent - self._prev.opp.percent) >= 1:
+            return "bot" if self._prev.opp.percent > self._prev.bot.percent else "toi"
+        return "égalité"
+
     def report(self) -> str:
         b, y = self.bot, self.you
         minutes, seconds = divmod(int(self.frames / 60), 60)
         lines = [
             f"Bilan du match ({minutes}:{seconds:02d}) - toi : {self.your_char}  vs  bot : {self.bot_char}",
-            f"Vainqueur : {self.winner or 'match non terminé'}",
+            f"Vainqueur : {self.winner or self._likely_winner()}",
             "",
             f"{'':22}{'Toi':>8}{'Bot':>8}",
             f"{'Dégâts infligés':22}{y.damage_dealt:8.0f}{b.damage_dealt:8.0f}",

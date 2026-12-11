@@ -20,7 +20,8 @@ from .dda import DifficultyController
 from .difficulty import HUMAN, LEVELS, get_level, interpolate
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .learner import OptionLearner
-from .paths import LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
+from .attackbook import AttackBook
+from .paths import ATTACKS_FILE, LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
 from .settings import Settings
 from .stats import MatchStats
 
@@ -42,6 +43,7 @@ class Status:
     bot_player: int = 0
     opponent_habits: str = ""
     learned: int = 0
+    attacks_known: int = 0
     last_report: str = ""
     frames: int = 0
 
@@ -67,7 +69,8 @@ class BotRunner:
         self.status = Status()
         self.dda = DifficultyController()
         self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
-        self.brain = Brain(level_for(settings, self.dda.skill))
+        self.attacks = AttackBook.load(user_dir() / ATTACKS_FILE)
+        self.brain = Brain(level_for(settings, self.dda.skill), attacks=self.attacks)
         self.apply_settings()
         self.stats = MatchStats()
         self._reader_factory = reader_factory
@@ -116,6 +119,7 @@ class BotRunner:
     def _save_learning(self) -> None:
         try:
             self.learner.save(user_dir() / LEARNER_FILE)
+            self.attacks.save(user_dir() / ATTACKS_FILE)
         except OSError:
             pass
 
@@ -164,6 +168,7 @@ class BotRunner:
             st.running = False
             return
 
+        last_combat_time = time.monotonic()
         last_fps_time = time.perf_counter()
         frames_since = 0
         idle_sent = False
@@ -186,6 +191,11 @@ class BotRunner:
                     self.brain.reset()
 
                 state = reader.wait_next_frame(timeout=0.25)
+                if state is None and self.stats.frames > 0 and time.monotonic() - last_combat_time > 2.5:
+                    # le jeu n'envoie plus de frames : le match est fini (écran des résultats)
+                    if self._end_match():
+                        self._after_match(reader)
+                    continue
                 if state is None or st.paused:
                     if not idle_sent:
                         self.gamepad.send(NEUTRAL)
@@ -198,9 +208,11 @@ class BotRunner:
                 idle_sent = False
 
                 if not state.in_match:
-                    self._end_match()
+                    if self._end_match():
+                        self._after_match(reader)
                     st.message = "Hors combat"
                     continue
+                last_combat_time = time.monotonic()
                 if not self._slot_known:
                     self._detect_slot(reader)
                     continue
@@ -213,7 +225,8 @@ class BotRunner:
                 self._record(state, pad)
                 self.stats.observe(state)
                 if self.stats.finished:
-                    self._end_match()
+                    if self._end_match():
+                        self._after_match(reader)
 
                 frames_since += 1
                 st.frames += 1
@@ -234,6 +247,7 @@ class BotRunner:
                 st.bot_player = self.bot_index + 1
                 st.opponent_habits = self.brain.profile.summary()
                 st.learned = self.learner.updates
+                st.attacks_known = len(self.attacks)
         except Exception as exc:  # on affiche l'erreur au lieu de planter en silence
             log_error("boucle du bot")
             st.message = f"Erreur : {type(exc).__name__}: {exc}  (détails : %APPDATA%\\BotSSBU\\erreurs.log)"
@@ -286,10 +300,27 @@ class BotRunner:
             return None
         return path
 
-    def _end_match(self) -> None:
+    def _after_match(self, reader) -> None:
+        """Nouvelle partie automatique (et perso au hasard) si l'option est cochée."""
+        if not self.settings.auto_rematch:
+            return
+        from .menus import MenuPilot
+        last = reader.read()
+        end_frame = last.frame if last else -1
+
+        def new_match_started() -> bool:
+            s = reader.read()
+            return s is not None and s.in_match and s.frame > end_frame + 5
+
+        pilot = MenuPilot(self.gamepad, self._stop.is_set, lambda m: setattr(self.status, "message", m))
+        path = self.settings.random_path if self.settings.random_char else []
+        pilot.new_game(path, new_match_started)
+
+    def _end_match(self) -> bool:
+        """Termine le match en cours : bilan, apprentissage. Renvoie True si c'était un vrai match."""
         if self.stats.frames < 600:      # moins de 10 s : pas un vrai match
             self.stats = MatchStats()
-            return
+            return False
         self.save_trace()
         report = self.stats.report()
         try:
@@ -303,3 +334,4 @@ class BotRunner:
         self._save_learning()
         if self.settings.slot == "auto":
             self._slot_known = False      # au prochain match, on revérifie qui est le bot
+        return True

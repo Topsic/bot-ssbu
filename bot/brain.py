@@ -28,6 +28,7 @@ from typing import Callable, Deque, Dict, Optional, Tuple
 
 from . import actions as A
 from . import constants as S
+from .attackbook import AttackBook
 from .actions import Action
 from .characters import CharacterProfile, profile
 from .difficulty import Difficulty
@@ -90,8 +91,9 @@ Option = Tuple[float, Callable[[], Action]]
 class Brain:
     def __init__(self, level: Difficulty, seed: Optional[int] = None, style: str = "equilibre",
                  drill: Optional[str] = None, learner: Optional[OptionLearner] = None,
-                 taunt: bool = True, intangible: bool = False) -> None:
+                 taunt: bool = True, intangible: bool = False, attacks: Optional[AttackBook] = None) -> None:
         self.level = level
+        self.attacks = attacks if attacks is not None else AttackBook()   # toutes les attaques déjà vues
         self.intangible = intangible   # les coups le traversent : inutile de se défendre
         self.rng = random.Random(seed)
         self.style = style if style in STYLES else "equilibre"
@@ -183,7 +185,15 @@ class Brain:
         if n <= 0 or (pad.lx == 0 and pad.ly == 0):
             return pad
         clamp = lambda v: max(-1.0, min(1.0, v))  # noqa: E731
-        return pad.copy(lx=clamp(pad.lx + self.rng.gauss(0, n)), ly=clamp(pad.ly + self.rng.gauss(0, n)))
+        # le bruit (imprécision humaine) ne touche QUE les axes déjà utilisés : un axe au repos reste
+        # exactement à 0, sinon le perso glisse tout seul (effet « joycon drift »)
+        lx = clamp(pad.lx + self.rng.gauss(0, n)) if pad.lx else 0.0
+        ly = clamp(pad.ly + self.rng.gauss(0, n)) if pad.ly else 0.0
+        if lx and pad.lx and (lx > 0) != (pad.lx > 0):
+            lx = 0.0      # le bruit ne doit jamais inverser la direction voulue
+        if ly and pad.ly and (ly > 0) != (pad.ly > 0):
+            ly = 0.0
+        return pad.copy(lx=lx, ly=ly)
 
     def _kill_percent(self, opp: Fighter) -> float:
         # plus l'adversaire est proche d'un bord, plus il meurt tôt
@@ -197,6 +207,8 @@ class Brain:
         self.history.append(real_opp)
         self.stage.observe(bot)
         self.stage.observe(real_opp)
+        self.attacks.observe(real_opp)      # apprend les attaques de l'adversaire...
+        self.attacks.observe(bot)           # ...et celles de son propre perso
         self.char = profile(bot.kind)
         self.opp_char = profile(real_opp.kind)
         opp = self._perceive()
@@ -485,6 +497,18 @@ class Brain:
         grab_threat = opp.status in (S.CATCH, S.CATCH_DASH, S.CATCH_TURN) and dist < 20 and bot.grounded
         horizon = 3 + lv.lookahead
         t = self._threat(bot, opp, horizon)
+        if t is None:
+            # attaque déjà vue : on sait dès sa 1re frame si (et quand) elle va toucher
+            known = self.attacks.threat(bot, opp)
+            if known is not None:
+                if known > horizon:
+                    self._calm_frames += 1
+                    return None              # pas encore : on se défendra pile au bon moment
+                t = known
+        if opp.status in S.SMASH_CHARGE and (t is not None or abs(opp.x - bot.x) < 32):
+            pad = self._vs_smash_charge(bot, opp)
+            if pad is not None:
+                return pad
         startup = t is None and self._startup_threat(bot, opp)
         if t is None and not startup and not grab_threat:
             self._calm_frames += 1
@@ -518,6 +542,25 @@ class Brain:
         if lv.parry and bot.shielding and t is not None and t <= 3:
             return self._start(A.parry())
         self.doing = "bouclier"
+        return Pad(shield=True)
+
+    def _vs_smash_charge(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
+        """L'adversaire charge un smash : il est immobile et vulnérable, mais le coup part à tout moment."""
+        lv = self.level
+        if not bot.grounded or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1):
+            return None
+        dx = opp.x - bot.x
+        d = sign(dx)
+        if not self._roll("punish", lv.punish_chance, hash((opp.status, self.tick // 60))):
+            return None
+        self.action = None
+        if abs(dx) < 13:
+            self.doing = "punit le smash chargé"
+            return self._start(A.grab() if abs(opp.y - bot.y) < 6 else A.jab())
+        if not self.stage.near_edge(bot.x - d * 25, 0):
+            self.doing = "sort de la portée du smash"
+            return self._start(A.dash(-d, 6))
+        self.doing = "bouclier (smash chargé)"
         return Pad(shield=True)
 
     def _out_of_shield(self, bot: Fighter, opp: Fighter) -> Pad:
