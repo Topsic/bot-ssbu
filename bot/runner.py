@@ -8,6 +8,7 @@ l'apprentissage en direct, la détection automatique du joueur du bot et les bil
 
 from __future__ import annotations
 
+import collections
 import threading
 import time
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from .dda import DifficultyController
 from .difficulty import HUMAN, LEVELS, get_level, interpolate
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .learner import OptionLearner
-from .paths import LEARNER_FILE, REPORTS_DIR, log_error, user_dir
+from .paths import LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
 from .settings import Settings
 from .stats import MatchStats
 
@@ -75,6 +76,8 @@ class BotRunner:
         self._stop = threading.Event()
         self.bot_index = 1 if settings.slot != "1" else 0
         self._slot_known = settings.slot in ("1", "2")
+        # « boîte noire » : les 2 dernières minutes de ce que le bot voit et fait, pour comprendre un bug
+        self._trace: "collections.deque[str]" = collections.deque(maxlen=7200)
 
     # ------------------------------------------------------------ réglages
     def apply_settings(self) -> None:
@@ -104,6 +107,7 @@ class BotRunner:
             self._thread.join(timeout=2.0)
         self.gamepad.release()
         self._save_learning()
+        self.save_trace()
         self.status.running = False
         self.status.message = "Arrêté"
 
@@ -203,6 +207,7 @@ class BotRunner:
                     self.brain.set_level(interpolate(self.dda.skill))
                 pad = self.brain.step(state)
                 self.gamepad.send(pad)
+                self._record(state, pad)
                 self.stats.observe(state)
                 if self.stats.finished:
                     self._end_match()
@@ -238,10 +243,34 @@ class BotRunner:
                 pass
             st.running = False
 
+    def _record(self, state, pad: Pad) -> None:
+        b, o, st = state.bot, state.opp, self.brain.stage
+        self._trace.append(
+            f"{state.frame};{self.bot_index + 1};{b.x:.1f};{b.y:.1f};{b.vx:.2f};{b.vy:.2f};{int(b.grounded)};"
+            f"{int(b.on_ledge)};{int(b.helpless)};{b.jumps_left};{int(b.up_b_available)};0x{b.status:X};"
+            f"{b.percent:.0f};{o.x:.1f};{o.y:.1f};0x{o.status:X};{st.edge:.1f};{st.floor:.1f};"
+            f"{int(st.offstage(b))};{self.brain.doing};{pad.lx:.2f};{pad.ly:.2f};{int(pad.a)};{int(pad.b)};"
+            f"{int(pad.jump)};{int(pad.shield)};{int(pad.grab)}")
+
+    def save_trace(self) -> Optional[Path]:
+        """Écrit la boîte noire dans %APPDATA%\\BotSSBU\\trace.csv (ouvrable dans Excel)."""
+        if not self._trace:
+            return None
+        path = user_dir() / TRACE_FILE
+        header = ("frame;joueur_bot;x;y;vx;vy;au_sol;rebord;chute_libre;sauts;haut_b;status;pourcent;"
+                  "adv_x;adv_y;adv_status;bord_scene;sol;hors_scene;action;stick_x;stick_y;A;B;saut;"
+                  "bouclier;grab")
+        try:
+            path.write_text(header + "\n" + "\n".join(self._trace) + "\n", encoding="utf-8")
+        except OSError:
+            return None
+        return path
+
     def _end_match(self) -> None:
         if self.stats.frames < 600:      # moins de 10 s : pas un vrai match
             self.stats = MatchStats()
             return
+        self.save_trace()
         report = self.stats.report()
         try:
             self.stats.save(user_dir() / REPORTS_DIR)

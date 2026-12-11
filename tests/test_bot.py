@@ -354,3 +354,18 @@ def test_runner_waits_when_nobody_moves(tmp_path, monkeypatch):
     reader.pad = _FakePad()          # la manette n'est reliée à personne (menu, pause...)
     runner._detect_slot(reader)
     assert not runner._slot_known
+
+
+def test_black_box_trace_is_written(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    runner = BotRunner(Settings(slot="2", learning=False), _FakePad())
+    for i in range(5):
+        st = state(Fighter(x=90, y=-30, grounded=False), Fighter(), i)
+        runner._record(st, runner.brain.step(st))
+    path = runner.save_trace()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("frame;") and len(lines) == 6
+    assert lines[-1].split(";")[18] == "1"      # hors_scene détecté
