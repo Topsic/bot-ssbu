@@ -19,7 +19,7 @@ from .dda import DifficultyController
 from .difficulty import HUMAN, LEVELS, get_level, interpolate
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .learner import OptionLearner
-from .paths import LEARNER_FILE, REPORTS_DIR, user_dir
+from .paths import LEARNER_FILE, REPORTS_DIR, log_error, user_dir
 from .settings import Settings
 from .stats import MatchStats
 
@@ -153,6 +153,7 @@ class BotRunner:
         try:
             reader = self._make_reader()
         except Exception as exc:
+            log_error("connexion à Ryujinx")
             st.message = f"Erreur : {exc}"
             st.running = False
             return
@@ -226,7 +227,8 @@ class BotRunner:
                 st.opponent_habits = self.brain.profile.summary()
                 st.learned = self.learner.updates
         except Exception as exc:  # on affiche l'erreur au lieu de planter en silence
-            st.message = f"Erreur : {type(exc).__name__}: {exc}"
+            log_error("boucle du bot")
+            st.message = f"Erreur : {type(exc).__name__}: {exc}  (détails : %APPDATA%\\BotSSBU\\erreurs.log)"
         finally:
             self.gamepad.release()
             self._save_learning()

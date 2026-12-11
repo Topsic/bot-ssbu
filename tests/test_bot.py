@@ -297,3 +297,60 @@ def test_drills_and_styles_run(drill, style):
         opp = Fighter(x=rng.uniform(-60, 60), percent=rng.uniform(0, 150),
                       status=rng.choice([S.WAIT, S.ATTACK_S3, S.LANDING_ATTACK_AIR, S.GUARD]))
         brain.step(state(bot, opp, i))
+
+
+# --- détection automatique du joueur du bot ---------------------------------
+class _FakePad:
+    active, message = True, "faux"
+
+    def __init__(self) -> None:
+        self.lx = 0.0
+
+    def send(self, pad) -> None:
+        self.lx = pad.lx
+
+    def release(self) -> None:
+        self.lx = 0.0
+
+
+class _FakeReader:
+    """Faux Ryujinx : c'est le joueur `controlled` (0 ou 1) qui obéit à la manette virtuelle."""
+
+    def __init__(self, pad: _FakePad, controlled: int, bot_index: int) -> None:
+        self.pad, self.controlled, self.bot_index = pad, controlled, bot_index
+        self.xs = [-30.0, 30.0]
+        self.frame = 0
+
+    def wait_next_frame(self, timeout: float = 0.1):
+        self.frame += 1
+        self.xs[self.controlled] += self.pad.lx * 1.5
+        me, other = self.xs[self.bot_index], self.xs[1 - self.bot_index]
+        return state(Fighter(x=me), Fighter(x=other), self.frame)
+
+
+@pytest.mark.parametrize("controlled", [0, 1])
+def test_runner_finds_which_player_is_the_bot(controlled, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    pad = _FakePad()
+    runner = BotRunner(Settings(slot="auto", learning=False), pad)
+    reader = _FakeReader(pad, controlled, runner.bot_index)
+    runner._detect_slot(reader)
+    assert runner._slot_known
+    assert runner.bot_index == controlled and reader.bot_index == controlled
+    assert runner.status.bot_player == controlled + 1
+
+
+def test_runner_waits_when_nobody_moves(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    pad = _FakePad()
+    runner = BotRunner(Settings(slot="auto", learning=False), pad)
+    reader = _FakeReader(pad, 0, runner.bot_index)
+    reader.pad = _FakePad()          # la manette n'est reliée à personne (menu, pause...)
+    runner._detect_slot(reader)
+    assert not runner._slot_known

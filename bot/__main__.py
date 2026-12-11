@@ -40,8 +40,15 @@ def main() -> int:
         return diagnostic(1 if settings.slot != "1" else 0)
     if not args.console:
         settings.save()
-        from .gui import run_gui
-        run_gui()
+        try:
+            from .gui import run_gui
+            run_gui()
+        except Exception as exc:
+            from .paths import log_error, show_error
+            path = log_error("interface")
+            show_error(f"Le bot a planté :\n\n{type(exc).__name__}: {exc}\n\n"
+                       f"Les détails sont dans :\n{path}\n\nEnvoie ce fichier pour qu'on corrige.")
+            return 1
         return 0
 
     from .gamepad import VirtualGamepad

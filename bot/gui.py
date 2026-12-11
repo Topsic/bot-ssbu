@@ -15,7 +15,7 @@ from .checks import fix, run_checks
 from .difficulty import LEVELS
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .hotkeys import HELP, GlobalHotkeys
-from .paths import REPORTS_DIR, user_dir
+from .paths import ERRORS_FILE, REPORTS_DIR, show_error, user_dir
 from .runner import BotRunner
 from .settings import MODES, Settings
 
@@ -84,6 +84,7 @@ class App(ctk.CTk):
         self._build_help(tabs.add("Aide"))
 
         self.protocol("WM_DELETE_WINDOW", self._close)
+        self.report_callback_exception = self._on_ui_error
         self._sync_visibility()
         self._refresh_checks()
         self._tick()
@@ -356,6 +357,17 @@ class App(ctk.CTk):
             else:
                 text = f"🤖 {st.message}"
             self.overlay.show(text)
+
+    def _on_ui_error(self, exc_type, exc, tb) -> None:
+        """Une erreur dans un bouton ne ferme pas la fenêtre : on la note et on la montre."""
+        import traceback
+        try:
+            with (user_dir() / ERRORS_FILE).open("a", encoding="utf-8") as f:
+                f.write("\n===== interface =====\n" + "".join(traceback.format_exception(exc_type, exc, tb)))
+        except OSError:
+            pass
+        show_error(f"{exc_type.__name__}: {exc}\n\nLa fenêtre reste ouverte. Détails dans :\n"
+                   f"{user_dir() / ERRORS_FILE}")
 
     def _close(self) -> None:
         self.runner.stop()
