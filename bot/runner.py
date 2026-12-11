@@ -104,7 +104,9 @@ class BotRunner:
         self.brain.style = s.style
         self.brain.drill = s.drill if s.mode == "entrainement" else None
         self.brain.taunt = s.taunt
-        self.brain.intangible = s.intangible
+        if not self.brain.rage:
+            self.brain.intangible = s.intangible
+        self.brain.punish_tbag = s.punish_tbag
         # il apprend dans tous les modes (le Coaching garde son équilibrage, mais apprend quand même)
         self.brain.learner = self.learner if s.learning else None
         self.status.level_label = self.brain.level.label
@@ -303,7 +305,7 @@ class BotRunner:
 
     def _sync_commands(self, reader, frame: int) -> None:
         """Envoie au plugin l'ordre « intangible » pour le bot (et jamais pour toi)."""
-        want = (self.bot_index, self.settings.intangible and self._slot_known)
+        want = (self.bot_index, (self.settings.intangible or self.brain.rage) and self._slot_known)
         # on réécrit aussi toutes les 2 s : le jeu a pu être relancé entre-temps
         if want == self._commands_sent and frame % 120:
             return

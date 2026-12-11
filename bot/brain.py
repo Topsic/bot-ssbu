@@ -105,6 +105,13 @@ class Brain:
 
     # ------------------------------------------------------------------ état
     def reset(self) -> None:
+        if getattr(self, "rage", False):
+            self._end_rage()
+        self.rage = False                # furie : déclenchée quand l'adversaire le t-bag
+        self.punish_tbag = getattr(self, "punish_tbag", True)
+        self._squats: Deque[int] = deque(maxlen=8)
+        self._opp_was_squatting = False
+        self._rage_end_stocks = 0
         self.stage = StageModel()
         self.profile = OpponentProfile()
         # habitudes retenues des sessions précédentes (base de données) : le bot te connaît déjà
@@ -132,6 +139,9 @@ class Brain:
         self._trap_gap: Optional[int] = None
 
     def set_level(self, level: Difficulty) -> None:
+        if getattr(self, "rage", False):
+            self._level_before_rage = level     # en furie, il reste parfait ; on reprendra ce niveau après
+            return
         self.level = level
         self.delay = min(max(self.delay, level.reaction_min), level.reaction_max)
 
@@ -226,6 +236,8 @@ class Brain:
         if self.learner is not None:
             self.learner.observe(self.tick, bot, real_opp, self.stage)
 
+        self._watch_tbag(bot, real_opp)
+
         # vie prise à l'adversaire -> moment de chambrer
         if self._last_opp_stocks is not None and real_opp.stocks < self._last_opp_stocks:
             self._celebrate_until = self.tick + 150
@@ -247,6 +259,41 @@ class Brain:
             self.doing = "hors combat"
             return NEUTRAL
         return self._noise(self._think(bot, opp))
+
+    # ------------------------------------------------------------ t-bag -> furie
+    def _watch_tbag(self, bot: Fighter, opp: Fighter) -> None:
+        """Tu t'accroupis 3 fois en 1,5 s près de lui (ou pendant qu'il réapparaît) : c'est un t-bag.
+
+        Il passe alors en furie : niveau parfait + intouchable, jusqu'à ce qu'il t'ait pris une vie."""
+        if self.rage:
+            if opp.stocks <= self._rage_end_stocks:
+                self._end_rage()
+            return
+        squatting = opp.status in (S.SQUAT, S.SQUAT_WAIT) and opp.grounded
+        near = abs(opp.x - bot.x) < 45 or bot.status in S.NOT_IN_PLAY
+        if squatting and not self._opp_was_squatting and near:
+            self._squats.append(self.tick)
+        self._opp_was_squatting = squatting
+        recent = [t for t in self._squats if self.tick - t <= 90]
+        if self.punish_tbag and len(recent) >= 3:
+            self._start_rage(opp)
+
+    def _start_rage(self, opp: Fighter) -> None:
+        from .difficulty import LEVELS
+        self.rage = True
+        self._squats.clear()
+        self._rage_end_stocks = opp.stocks - 1
+        self._level_before_rage = self.level
+        self._intangible_before_rage = self.intangible
+        self.level = LEVELS["parfait"]
+        self.intangible = True
+        self.action = None
+        self.doing = "T-BAG ! mode furie"
+
+    def _end_rage(self) -> None:
+        self.rage = False
+        self.level = getattr(self, "_level_before_rage", self.level)
+        self.intangible = getattr(self, "_intangible_before_rage", False)
 
     def _track_opp_move(self, opp: Fighter) -> None:
         if opp.status != self._opp_move_status:

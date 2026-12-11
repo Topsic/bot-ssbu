@@ -64,11 +64,23 @@ class Overlay(ctk.CTkToplevel):
         self.geometry(f"+{e.x_root - self._off[0]}+{e.y_root - self._off[1]}")
 
     def show(self, text: str, running: bool, mode: str, ghost: bool) -> None:
-        self.label.configure(text=text)
-        self.run_btn.configure(text="■" if running else "▶", fg_color=RED if running else GREEN,
-                               hover_color="#c0392b" if running else "#27ae60")
-        self.mode_btn.configure(text=mode)
-        self.ghost_btn.configure(fg_color=GREEN if ghost else "#333333")
+        set_if_changed(self.label, text=text)
+        set_if_changed(self.run_btn, text="■" if running else "▶", fg_color=RED if running else GREEN,
+                       hover_color="#c0392b" if running else "#27ae60")
+        set_if_changed(self.mode_btn, text=mode)
+        set_if_changed(self.ghost_btn, fg_color=GREEN if ghost else "#333333")
+
+
+def set_if_changed(widget, **kw) -> None:
+    """Ne reconfigure un widget que si quelque chose a changé.
+
+    Chaque configure() de CustomTkinter redessine le widget en entier : le faire 10 fois par seconde
+    sur des boutons qui n'ont pas changé suffisait à faire ramer (voire figer) la fenêtre."""
+    last = getattr(widget, "_last_cfg", None)
+    if last == kw:
+        return
+    widget.configure(**kw)
+    widget._last_cfg = kw
 
 
 class App(ctk.CTk):
@@ -155,7 +167,8 @@ class App(ctk.CTk):
                                          ("learning", "Apprend tes habitudes"),
                                          ("overlay", "Overlay en jeu"),
                                          ("hotkeys", "Raccourcis clavier"),
-                                         ("auto_rematch", "Nouvelle partie automatique")]):
+                                         ("auto_rematch", "Nouvelle partie automatique"),
+                                         ("punish_tbag", "Furie si tu le t-bag")]):
             var = ctk.BooleanVar(value=getattr(s, key))
             sw = ctk.CTkSwitch(toggles, text=text, variable=var,
                                command=lambda k=key, v=var: self._set(k, v.get()))
@@ -240,6 +253,10 @@ class App(ctk.CTk):
 
     def _show_checks(self, results) -> None:
         self._failed_checks = [c for c in results if not c.ok and c.name != "Ryujinx lancé"]
+        key = [(c.name, c.ok, c.detail, c.fix) for c in results]
+        if key == getattr(self, "_checks_key", None):
+            return                       # rien n'a changé : on ne reconstruit pas la liste (≈100 ms)
+        self._checks_key = key
         for w in self.checks_box.winfo_children():
             w.destroy()
         for c in results:
@@ -509,11 +526,11 @@ class App(ctk.CTk):
             pill, color = "  EN ATTENTE  ", ORANGE
         else:
             pill, color = "  ARRÊTÉ  ", GREY
-        self.pill.configure(text=pill, fg_color=color)
-        self.start_btn.configure(text="■  ARRÊTER" if st.running else "▶  DÉMARRER",
-                                 fg_color=RED if st.running else GREEN,
-                                 hover_color="#c0392b" if st.running else "#27ae60")
-        self.pause_btn.configure(text="▶ Reprendre" if st.paused else "⏸ Pause")
+        set_if_changed(self.pill, text=pill, fg_color=color)
+        set_if_changed(self.start_btn, text="■  ARRÊTER" if st.running else "▶  DÉMARRER",
+                       fg_color=RED if st.running else GREEN,
+                       hover_color="#c0392b" if st.running else "#27ae60")
+        set_if_changed(self.pause_btn, text="▶ Reprendre" if st.paused else "⏸ Pause")
 
         lines = [f"⚠ {c.name} : NON - {c.detail}" for c in self._failed_checks]
         lines += [f"Manette : {self.gamepad.message}", f"État    : {st.message}"]
@@ -527,7 +544,7 @@ class App(ctk.CTk):
                 f"Apprentissage : {st.learned} essais analysés   |   {st.attacks_known} attaques connues"
                 f"   |   {st.fps:4.1f} images/s",
             ]
-        self.live.configure(text="\n".join(lines))
+        set_if_changed(self.live, text="\n".join(lines))
 
         if self._report_pending:
             report, self._report_pending = self._report_pending, None

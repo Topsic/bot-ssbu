@@ -26,6 +26,7 @@ class Settings:
     slot: str = "auto"             # "auto", "1" ou "2"
     layout: str = "nintendo"
     taunt: bool = True             # t-bag après avoir pris une vie
+    punish_tbag: bool = True       # t-bag de l'adversaire -> furie (parfait + intouchable)
     auto_rematch: bool = True      # relance une partie tout seul à la fin du match
     char_choice: str = "aleatoire" # case prise par le bot dans la sélection (vision) ; "" = garder
     random_char: bool = True       # choisit un perso au hasard avant chaque partie

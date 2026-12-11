@@ -6,7 +6,7 @@ import pytest
 
 from bot import constants as S
 from bot.brain import Brain
-from bot.difficulty import get_level
+from bot.difficulty import LEVELS, get_level
 from bot.stage import StageModel
 from bot.telemetry import Fighter, GameState
 
@@ -456,3 +456,41 @@ def test_knows_an_attack_will_hit():
     assert book.will_hit(Fighter(x=14), opp) is True
     assert book.will_hit(Fighter(x=-14), opp) is False      # derrière lui : le coup part de l'autre côté
     assert book.will_hit(Fighter(x=26, vx=-2.0), opp) is True  # il court dedans
+
+
+# --- t-bag -> furie -------------------------------------------------------------------
+def _tbag(brain, start=200, stocks=3):
+    i = start
+    for _ in range(3):
+        for status in (S.SQUAT, S.SQUAT_WAIT, S.SQUAT_WAIT, 0, 0):
+            brain.step(st(Fighter(x=0, stocks=3), Fighter(x=15, status=status, stocks=stocks), i))
+            i += 1
+    return i
+
+
+def test_tbag_triggers_rage_until_the_bot_takes_a_stock():
+    brain = Brain(LEVELS["facile"], seed=1)
+    learn_stage(brain, -70, 70, 0)
+    _tbag(brain)
+    assert brain.rage and brain.intangible and brain.level.label == LEVELS["parfait"].label
+    brain.set_level(LEVELS["moyen"])                       # le Coaching ne le calme pas
+    assert brain.level.label == LEVELS["parfait"].label
+    brain.step(st(Fighter(x=0, stocks=3), Fighter(x=15, stocks=2), 400))   # il te prend une vie
+    assert not brain.rage and not brain.intangible
+    assert brain.level.label == LEVELS["moyen"].label
+
+
+def test_crouching_once_is_not_a_tbag():
+    brain = Brain(LEVELS["facile"], seed=1)
+    learn_stage(brain, -70, 70, 0)
+    for i, status in enumerate((S.SQUAT, S.SQUAT_WAIT, 0, 0)):
+        brain.step(st(Fighter(x=0), Fighter(x=15, status=status), 200 + i))
+    assert not brain.rage
+
+
+def test_tbag_punishment_can_be_turned_off():
+    brain = Brain(LEVELS["facile"], seed=1)
+    brain.punish_tbag = False
+    learn_stage(brain, -70, 70, 0)
+    _tbag(brain)
+    assert not brain.rage
