@@ -357,7 +357,8 @@ class Brain:
         # tech : appuyer sur bouclier peu avant de toucher le sol
         falling = bot.vy < -0.5 and not bot.grounded
         if falling and self.tick >= self._tech_lock and self.stage.over_stage(bot.x, 2):
-            frames_to_ground = (bot.y - self.stage.floor) / max(0.5, -bot.vy)
+            ground = self.stage.ground_below(bot.x, bot.y)
+            frames_to_ground = (bot.y - ground) / max(0.5, -bot.vy)
             window = 2 + lv.lookahead
             if frames_to_ground <= window:
                 self._tech_lock = self.tick + 40   # le jeu bloque le tech 40 frames après un appui
@@ -640,7 +641,8 @@ class Brain:
         dy = opp.y - bot.y
         d = sign(dx)
         kill = opp.percent >= self._kill_percent(opp)
-        opp_low = opp.grounded or opp.y - self.stage.floor < 8
+        # à portée d'un coup au sol seulement s'il est à NOTRE hauteur (pas sur une plateforme au-dessus)
+        opp_low = abs(opp.y - bot.y) < 7 and (opp.grounded or opp.y - self.stage.ground_below(opp.x, opp.y) < 8)
         best = self.rng.random() < self.level.combo_quality   # sinon : une option correcte mais pas la meilleure
 
         if not bot.grounded:
@@ -755,6 +757,22 @@ class Brain:
             self.doing = "attend la fin de son invincibilité"
             return self._start(A.dash(-d, 3) if adx < 18 and not self.stage.near_edge(bot.x - d * 15, 0)
                                else A.idle(3))
+
+        # l'adversaire est sur une plateforme au-dessus : on le suit ou on le frappe par en dessous
+        if opp.grounded and dy > 8 and self.stage.on_platform(opp) and bot.grounded:
+            plat = self.stage.platform_at(opp.x, opp.y)
+            if adx < 12 and dy < 28:
+                self.doing = "frappe sous la plateforme"
+                return self._start(A.aerial("uair", d, bot.facing, short=dy < 18, drift_dir=d * 0.3))
+            if plat is not None and adx < 55:
+                # viser le milieu de la plateforme (pas le bord, sinon on tombe à côté)
+                target = max(plat[0] + 4, min(plat[1] - 4, opp.x))
+                td = target - bot.x
+                if abs(td) > 40:
+                    return self._start(A.dash(sign(td), int(min(10, (abs(td) - 35) / RUN_SPEED) + 1)))
+                self.doing = "monte sur ta plateforme"
+                return self._start(A.jump_to_platform(sign(td) if abs(td) > 3 else 0.0, dy,
+                                                      min(1.0, abs(td) / 30 + 0.2)))
 
         # sur une plateforme alors que l'adversaire est en bas : on traverse
         if self.stage.on_platform(bot) and dy < -6 and adx < 35:

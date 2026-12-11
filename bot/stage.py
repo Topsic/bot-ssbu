@@ -94,6 +94,21 @@ class StageModel:
                 out.append((x * PLATFORM_BIN, x * PLATFORM_BIN, float(y)))
         return [(a - PLATFORM_BIN / 2, b + PLATFORM_BIN / 2, y) for a, b, y in out]
 
+    def ground_below(self, x: float, y: float) -> float:
+        """Hauteur du sol sous ce point : la plus haute plateforme en dessous, sinon le sol principal."""
+        best = self.floor if self.over_stage(x) else self.floor - 1000.0
+        for x_min, x_max, py in self.platforms():
+            if x_min - 2 <= x <= x_max + 2 and py <= y + 1 and py > best:
+                best = py
+        return best
+
+    def platform_at(self, x: float, y: float):
+        """La plateforme (x_min, x_max, y) à cette position, ou None."""
+        for p in self.platforms():
+            if p[0] - 3 <= x <= p[1] + 3 and abs(p[2] - y) <= 3:
+                return p
+        return None
+
     def on_platform(self, f: Fighter) -> bool:
         return f.grounded and f.y >= self.floor + 6
 

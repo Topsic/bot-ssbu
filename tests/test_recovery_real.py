@@ -334,3 +334,38 @@ def test_report_is_written_when_frames_stop(tmp_path, monkeypatch):
     assert reports, runner.status.message
     assert "Vainqueur : bot" in reports[0]
     assert list((tmp_path / "BotSSBU" / "bilans").glob("match_*.txt"))
+
+
+# --- plateformes ---------------------------------------------------------------
+def _battlefield(brain):
+    learn_stage(brain, -70, 70, 0)
+    for i, x in enumerate(range(-50, -10, 3)):        # plateforme gauche y=27, de -50 à -14
+        brain.step(st(Fighter(x=0), Fighter(x=float(x), y=27.0), 50 + i))
+
+
+def test_follows_opponent_onto_a_platform():
+    brain = Brain(PERFECT, seed=3)
+    _battlefield(brain)
+    pads = [brain.step(st(Fighter(x=0, y=0), Fighter(x=-32, y=27), 200 + i)) for i in range(30)]
+    assert any(p.jump for p in pads), brain.doing
+    assert brain.doing in ("monte sur ta plateforme", "frappe sous la plateforme") or \
+        (brain.action and brain.action.name == "monte sur la plateforme") or any(p.lx < 0 for p in pads)
+
+
+def test_no_ground_smash_at_someone_on_a_platform_above():
+    brain = Brain(PERFECT, seed=3)
+    _battlefield(brain)
+    run_names = []
+    for i in range(20):
+        brain.step(st(Fighter(x=-30, y=0), Fighter(x=-28, y=27, status=S.LANDING_ATTACK_AIR, percent=170),
+                      200 + i))
+        if brain.action:
+            run_names.append(brain.action.name)
+    assert not any(n.startswith(("smash avant", "smash bas", "chope", "jab")) for n in run_names), run_names
+
+
+def test_ground_below_finds_the_platform():
+    brain = Brain(PERFECT, seed=3)
+    _battlefield(brain)
+    assert brain.stage.ground_below(-32, 40) == pytest.approx(27, abs=1)
+    assert brain.stage.ground_below(30, 40) == pytest.approx(0, abs=1)

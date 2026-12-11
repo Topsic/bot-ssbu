@@ -66,6 +66,19 @@ def fast_fall() -> Action:
     return Action("fast fall", _seq((Pad(ly=-1.0), 2), (NEUTRAL, 1)))
 
 
+def jump_to_platform(d: float, dy: float, drift: float = 1.0) -> Action:
+    """Monter sur une plateforme dy plus haut : saut court, saut complet ou saut + double saut."""
+    lx = drift * d
+    if dy <= 16:
+        frames = _seq((Pad(jump=True, lx=lx), 1), (Pad(lx=lx), 22))
+    elif dy <= 34:
+        frames = _seq((Pad(jump=True, lx=lx), 6), (Pad(lx=lx), 24))
+    else:
+        frames = _seq((Pad(jump=True, lx=lx), 6), (Pad(lx=lx), 10), (Pad(lx=lx), 1),
+                      (Pad(jump=True, lx=lx), 3), (Pad(lx=lx), 22))
+    return Action("monte sur la plateforme", frames)
+
+
 def platform_drop() -> Action:
     """Traverser une plateforme fine (bas rapide)."""
     return Action("descend de la plateforme", _seq((Pad(ly=-1.0), 3), (NEUTRAL, 4)))
