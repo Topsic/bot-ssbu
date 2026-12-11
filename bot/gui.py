@@ -267,7 +267,7 @@ class App(ctk.CTk):
     def _build_help(self, tab) -> None:
         text = (
             "1. Onglet Vérifications : tout doit être vert (bouton Réparer sinon).\n"
-            "2. Dans Ryujinx, la manette du joueur du bot = « XInput Controller ».\n"
+            "2. Dans Ryujinx, la manette du joueur du bot = « Xbox 360 Controller ».\n"
             "3. Lance un combat (case du bot sur Joueur, pas ORD).\n"
             "4. Clique sur DÉMARRER : le bot trouve tout seul quel joueur il est.\n\n"
             "Modes :\n"

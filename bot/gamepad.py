@@ -1,5 +1,5 @@
 """
-Manette virtuelle Xbox 360 (ViGEmBus via vgamepad) vue par Ryujinx comme "XInput Controller".
+Manette virtuelle Xbox 360 (ViGEmBus via vgamepad) vue par Ryujinx comme "Xbox 360 Controller".
 
 Dans Ryujinx, le profil Pro Controller par défaut d'une manette XInput est *positionnel* :
 le bouton A de la Switch (à droite) correspond au bouton B de la Xbox (à droite), etc.
@@ -55,7 +55,7 @@ class VirtualGamepad:
             self._pad.reset()
             self._pad.update()
             self.active = True
-            self.message = "Manette virtuelle active (XInput Controller)"
+            self.message = "Manette virtuelle active (Xbox 360 Controller)"
         except Exception as exc:  # pilote ViGEmBus absent, pas Windows, etc.
             self.message = (f"Manette virtuelle indisponible ({type(exc).__name__}). "
                             "Installe ViGEmBus avec INSTALLER.bat puis redémarre le PC.")

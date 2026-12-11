@@ -81,7 +81,7 @@ Si c'est la première fois que ViGEmBus est installé, **redémarre le PC**, sin
 ### Étape 4 : vérifier que tout est bon
 
 1. Double-clique sur **`LANCER_LE_BOT.bat`**. La fenêtre du bot s'ouvre.
-2. En bas, la ligne *Manette* doit afficher **`Manette virtuelle active (XInput Controller)`**.
+2. En bas, la ligne *Manette* doit afficher **`Manette virtuelle active (Xbox 360 Controller)`**.
 3. Ouvre Ryujinx, fais clic droit sur Smash → **Gérer les mods** : **skyline** doit apparaître et être **coché**.
 
 Si les 3 points sont bons, l'installation est finie. Passe à *Jouer contre le bot*.
@@ -106,7 +106,7 @@ Si les 3 points sont bons, l'installation est finie. Passe à *Jouer contre le b
    - clic droit sur Smash → **Gérer les mods** → vérifie que **skyline** est coché ;
    - **Options → Paramètres → Entrées** :
      - **Joueur 1** : ta manette ou ton clavier ;
-     - **Joueur 2** : `XInput Controller`, type **Pro Controller**. Clique sur *Charger* si les touches sont vides, puis *Sauvegarder*.
+     - **Joueur 2** : **`Xbox 360 Controller`** (c'est la manette du bot ; elle n'apparaît que quand la fenêtre du bot est ouverte), type **Pro Controller**. Clique sur *Charger* si les touches sont vides, puis *Sauvegarder*.
 4. Lance Smash et va en **Combat**. Au choix des persos, mets la case du joueur 2 sur **Joueur** (pas ORD/CPU). Les boutons *Rejoindre (L+R)*, les flèches et *A* de l'onglet Vérifications te servent à choisir le perso du bot.
 5. Onglet **Jouer** : choisis le mode, puis clique sur **▶ DÉMARRER** et lance le combat. Au début du combat, le bot trouve le plugin et vérifie tout seul quel joueur il contrôle : il bouge un peu à gauche et à droite.
 6. À la fin du match, l'onglet **Bilan** affiche tes stats et des conseils. Tous les bilans sont aussi enregistrés dans `%APPDATA%\BotSSBU\bilans`.
@@ -130,7 +130,8 @@ Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames d
 |---|---|
 | "Manette virtuelle indisponible" | Relance `INSTALLER.bat`, puis redémarre le PC. |
 | "Plugin introuvable" | Le mod **skyline** doit être coché, le jeu en v13.0.x, et un **combat** doit être en cours. Lance `DIAGNOSTIC.bat` pour voir ce que le bot lit. |
-| Le bot ne bouge pas | Le joueur 2 doit être réglé sur "Joueur" (pas ORD), et `XInput Controller` assigné au joueur 2 dans Ryujinx. |
+| Je ne trouve pas la manette du bot dans Ryujinx | Elle n'existe **que quand la fenêtre du bot est ouverte**. Ouvre d'abord le bot, puis dans Ryujinx ferme et rouvre *Paramètres → Entrées*. Dans la liste du Joueur 2, choisis **Xbox 360 Controller** (parfois suivi d'un numéro). Si tu as aussi une vraie manette Xbox, il y en aura deux : celle du bot est celle qui disparaît quand tu fermes le bot. Si la fenêtre du bot affiche « Manette virtuelle indisponible », redémarre le PC. |
+| Le bot ne bouge pas | Le joueur 2 doit être réglé sur "Joueur" (pas ORD), et `Xbox 360 Controller` assigné au joueur 2 dans Ryujinx. |
 | Attaque et spécial inversés | Dans la fenêtre du bot, passe *Boutons* de `nintendo` à `xbox`. |
 | Le bot joue le mauvais perso (toi !) | Laisse *Le bot joue en* sur « Détection automatique », ou choisis le bon numéro. |
 | Je veux remettre l'apprentissage à zéro | Supprime `%APPDATA%\BotSSBU\apprentissage.json`. |
