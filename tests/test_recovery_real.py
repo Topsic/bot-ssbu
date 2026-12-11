@@ -429,3 +429,30 @@ def test_stays_out_of_sword_range():
     learn_stage(brain, -70, 70, 0)
     pads = [brain.step(st(Fighter(x=0, kind=2), Fighter(x=26, kind=19), 100 + i)) for i in range(3)]
     assert all(p.lx <= 0 for p in pads) and any(p.lx < 0 or p.shield for p in pads), (brain.doing, pads)
+
+
+# --- prédire ce qui touche et ce qui ne touche pas -------------------------------------
+def _book_with_ftilt():
+    from bot.attackbook import AttackBook, AttackInfo
+    book = AttackBook()
+    book.attacks["2:%d" % S.ATTACK_S3] = AttackInfo(8, 18, 2, 15, 0, 9, 4)   # ftilt : 18 devant
+    return book
+
+
+def test_knows_an_attack_will_miss_and_does_not_shield():
+    book = _book_with_ftilt()
+    brain = Brain(PERFECT, seed=1, attacks=book)
+    learn_stage(brain, -70, 70, 0)
+    opp = Fighter(x=0, kind=2, status=S.ATTACK_S3, facing=1, action_frame=1)
+    bot = Fighter(x=30, kind=7)          # 30 de distance : le ftilt (18) ne l'atteint pas
+    assert book.will_hit(bot, opp) is False
+    pad = brain.step(st(bot, opp, 100))
+    assert not pad.shield
+
+
+def test_knows_an_attack_will_hit():
+    book = _book_with_ftilt()
+    opp = Fighter(x=0, kind=2, status=S.ATTACK_S3, facing=1, action_frame=1)
+    assert book.will_hit(Fighter(x=14), opp) is True
+    assert book.will_hit(Fighter(x=-14), opp) is False      # derrière lui : le coup part de l'autre côté
+    assert book.will_hit(Fighter(x=26, vx=-2.0), opp) is True  # il court dedans

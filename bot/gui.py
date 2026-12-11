@@ -15,7 +15,7 @@ from .checks import fix, run_checks
 from .difficulty import LEVELS
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .hotkeys import HELP, GlobalHotkeys
-from .paths import ERRORS_FILE, REPORTS_DIR, show_error, user_dir
+from .paths import ERRORS_FILE, MENUS_FILE, REPORTS_DIR, show_error, user_dir
 from .runner import BotRunner
 from .settings import MODES, Settings
 
@@ -90,7 +90,6 @@ class App(ctk.CTk):
         self.hotkeys = GlobalHotkeys() if self.settings.hotkeys else None
         self.overlay: Overlay | None = None
         self._overlay_visible = self.settings.overlay
-        self._calibrating: list | None = None
         self._report_pending: str | None = None
         self._failed_checks: list = []
         self._next_check = time.monotonic() + 10
@@ -108,6 +107,7 @@ class App(ctk.CTk):
         self._build_play(tabs.add("Jouer"))
         self._build_checks(tabs.add("Vérifications"))
         self._build_report(tabs.add("Bilan"))
+        self._build_menus(tabs.add("Menus"))
         self._build_help(tabs.add("Aide"))
 
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -155,8 +155,7 @@ class App(ctk.CTk):
                                          ("learning", "Apprend tes habitudes"),
                                          ("overlay", "Overlay en jeu"),
                                          ("hotkeys", "Raccourcis clavier"),
-                                         ("auto_rematch", "Nouvelle partie automatique"),
-                                         ("random_char", "Perso au hasard (voir Vérifications)")]):
+                                         ("auto_rematch", "Nouvelle partie automatique")]):
             var = ctk.BooleanVar(value=getattr(s, key))
             sw = ctk.CTkSwitch(toggles, text=text, variable=var,
                                command=lambda k=key, v=var: self._set(k, v.get()))
@@ -231,19 +230,6 @@ class App(ctk.CTk):
         ctk.CTkButton(row, text="A", width=36, command=lambda: self._pulse(Pad(a=True))).pack(side="left", padx=2)
         ctk.CTkButton(row, text="B", width=36, command=lambda: self._pulse(Pad(b=True))).pack(side="left", padx=2)
 
-        # --- perso au hasard : on montre une fois au bot où est la case « ? »
-        rnd = ctk.CTkFrame(menu, fg_color="transparent")
-        rnd.pack(pady=(4, 8))
-        ctk.CTkLabel(rnd, text="Perso au hasard : 1) Départ  2) flèches jusqu'à la case « ? »  3) Enregistrer",
-                     text_color=GREY).pack()
-        btns = ctk.CTkFrame(rnd, fg_color="transparent")
-        btns.pack(pady=3)
-        ctk.CTkButton(btns, text="1. Départ (coin)", width=120, command=self._calib_start).pack(side="left", padx=3)
-        ctk.CTkButton(btns, text="3. Enregistrer", width=110, command=self._calib_save).pack(side="left", padx=3)
-        ctk.CTkButton(btns, text="Tester", width=80, command=self._calib_test).pack(side="left", padx=3)
-        self.calib_msg = ctk.CTkLabel(rnd, text=("Trajet enregistré" if self.settings.random_path
-                                                 else "Aucun trajet enregistré"), text_color=GREY)
-        self.calib_msg.pack()
 
     def _refresh_checks(self) -> None:
         def work() -> None:
@@ -281,9 +267,6 @@ class App(ctk.CTk):
     def _pulse(self, pad: Pad, duration: float = 0.08) -> None:
         if self.runner.status.running:
             return  # pendant un combat, c'est le bot qui tient la manette
-        if self._calibrating is not None and (pad.lx or pad.ly):
-            self._calibrating.append([pad.lx, pad.ly, duration])
-            self.calib_msg.configure(text=f"Trajet : {len(self._calibrating)} déplacements")
 
         def run() -> None:
             self.gamepad.send(pad)
@@ -295,26 +278,129 @@ class App(ctk.CTk):
         from .menus import MenuPilot
         return MenuPilot(self.gamepad, lambda: self.runner.status.running, lambda m: None)
 
-    def _calib_start(self) -> None:
+    # ================================================================ onglet Menus
+    def _build_menus(self, tab) -> None:
+        from .screen import MenuKnowledge
+        self.menus = MenuKnowledge.load(user_dir() / MENUS_FILE)
+        ctk.CTkLabel(tab, justify="left", anchor="w", wraplength=640, text=(
+            "Dans les menus, le bot regarde l'écran de Ryujinx. Montre-lui chaque écran UNE fois :\n"
+            "va sur l'écran dans le jeu, puis clique sur le bouton qui correspond. "
+            "La fenêtre Ryujinx doit être visible (pas cachée derrière celle-ci).")).pack(fill="x", pady=(4, 8))
+
+        grid = ctk.CTkFrame(tab, fg_color="transparent")
+        grid.pack()
+        for i, (name, text) in enumerate([("resultats", "C'est l'écran des résultats"),
+                                          ("selection", "C'est la sélection des persos"),
+                                          ("autre_A", "Autre écran : appuyer sur A"),
+                                          ("autre_START", "Autre écran : appuyer sur +"),
+                                          ("autre_B", "Autre écran : appuyer sur B")]):
+            ctk.CTkButton(grid, text=text, width=230, command=lambda n=name: self._teach_screen(n)).grid(
+                row=i // 2, column=i % 2, padx=4, pady=3)
+
+        ctk.CTkButton(tab, text="Sélection des persos : marquer le curseur du bot et les cases...",
+                      command=self._open_marker).pack(pady=(10, 4))
+
+        row = ctk.CTkFrame(tab, fg_color="transparent")
+        row.pack(pady=4)
+        ctk.CTkLabel(row, text="Le bot prend :").pack(side="left", padx=4)
+        self.choice_menu = ctk.CTkOptionMenu(row, values=self._choice_values(), command=self._set_choice, width=200)
+        self.choice_menu.set(self.settings.char_choice or "garder le même")
+        self.choice_menu.pack(side="left", padx=4)
+        ctk.CTkButton(row, text="Tester : nouvelle partie maintenant", command=self._test_menus).pack(side="left", padx=8)
+
+        self.menus_msg = ctk.CTkLabel(tab, text="", text_color=GREY, justify="left", wraplength=640)
+        self.menus_msg.pack(fill="x", pady=6)
+        self._menus_status()
+
+    def _choice_values(self) -> list:
+        return ["aleatoire"] + sorted(k for k in self.menus.tiles if k != "aleatoire") + ["garder le même"]
+
+    def _set_choice(self, value: str) -> None:
+        self._set("char_choice", "" if value == "garder le même" else value)
+
+    def _menus_status(self, extra: str = "") -> None:
+        k = self.menus
+        names = {"resultats": "résultats", "selection": "sélection", "autre_A": "autre (A)",
+                 "autre_START": "autre (+)", "autre_B": "autre (B)"}
+        lines = [
+            "Écrans appris : " + (", ".join(names.get(n, n) for n in k.screens) or "aucun"),
+            "Curseur du bot : " + ("appris" if k.cursor_rgb else "à marquer"),
+            "Cases : " + (", ".join(k.tiles) or "aucune (marque au moins la case « ? »)"),
+            ("Prêt : le bot naviguera seul dans les menus." if k.ready() and k.cursor_rgb and k.tiles
+             else "Pas encore prêt : il faut au moins les résultats, la sélection, le curseur et une case."),
+        ]
+        self.menus_msg.configure(text="\n".join(lines) + (f"\n\n{extra}" if extra else ""))
+
+    def _teach_screen(self, name: str) -> None:
+        from . import screen as vision
+        img = vision.capture()
+        if img is None:
+            self._menus_status("Fenêtre Ryujinx introuvable : ouvre le jeu et laisse sa fenêtre visible.")
+            return
+        self.menus.screens[name] = vision.signature(img)
+        self.menus.save(user_dir() / MENUS_FILE)
+        self._menus_status(f"Écran « {name} » appris.")
+
+    def _open_marker(self) -> None:
+        """Capture de la sélection des persos : tu cliques sur le curseur du bot et sur les cases."""
+        from PIL import ImageTk
+        from . import screen as vision
+        img = vision.capture()
+        if img is None:
+            self._menus_status("Fenêtre Ryujinx introuvable : va sur la sélection des persos, fenêtre visible.")
+            return
+        win = ctk.CTkToplevel(self)
+        win.title("Marque le curseur du bot et les cases")
+        win.attributes("-topmost", True)
+        w = 960
+        h = int(img.height * w / img.width)
+        photo = ImageTk.PhotoImage(img.resize((w, h)))
+        mode = ctk.StringVar(value="curseur")
+        bar = ctk.CTkFrame(win, fg_color="transparent")
+        bar.pack(fill="x", padx=6, pady=4)
+        ctk.CTkSegmentedButton(bar, variable=mode, values=["curseur", "case ?", "perso nommé"]).pack(side="left")
+        name = ctk.CTkEntry(bar, placeholder_text="nom du perso (ex : Mario)", width=180)
+        name.pack(side="left", padx=6)
+        info = ctk.CTkLabel(bar, text="1) « curseur » : clique sur le BOUT DU DOIGT du curseur du bot.  "
+                                       "2) « case ? » : clique sur la case aléatoire.")
+        info.pack(side="left", padx=6)
+        canvas = ctk.CTkCanvas(win, width=w, height=h, highlightthickness=0)
+        canvas.pack()
+        canvas.create_image(0, 0, image=photo, anchor="nw")
+        canvas.image = photo
+
+        def click(ev) -> None:
+            fx, fy = ev.x / w, ev.y / h
+            m = mode.get()
+            if m == "curseur":
+                ok = self.menus.teach_cursor(img, fx, fy)
+                info.configure(text="Curseur appris." if ok else
+                               "Couleur du curseur pas trouvée : clique au milieu de la partie colorée du curseur.")
+            elif m == "case ?":
+                self.menus.tiles["aleatoire"] = [fx, fy]
+                info.configure(text="Case « ? » apprise.")
+            else:
+                label = name.get().strip()
+                if not label:
+                    info.configure(text="Tape d'abord le nom du perso.")
+                    return
+                self.menus.tiles[label] = [fx, fy]
+                info.configure(text=f"Case « {label} » apprise.")
+            canvas.create_oval(ev.x - 6, ev.y - 6, ev.x + 6, ev.y + 6, outline="#ff3355", width=3)
+            self.menus.save(user_dir() / MENUS_FILE)
+            self.choice_menu.configure(values=self._choice_values())
+            self._menus_status()
+        canvas.bind("<Button-1>", click)
+
+    def _test_menus(self) -> None:
         if self.runner.status.running:
+            self._menus_status("Arrête d'abord le bot : en combat, c'est lui qui tient la manette.")
             return
-        self._calibrating = []
-        self.calib_msg.configure(text="Curseur ramené dans le coin... puis utilise les flèches")
-        threading.Thread(target=lambda: self._menu_pilot().home_cursor(), daemon=True).start()
-
-    def _calib_save(self) -> None:
-        if not self._calibrating:
-            self.calib_msg.configure(text="Clique d'abord sur « 1. Départ », puis sur les flèches")
-            return
-        self._set("random_path", self._calibrating)
-        self.calib_msg.configure(text=f"Enregistré ({len(self._calibrating)} déplacements)")
-        self._calibrating = None
-
-    def _calib_test(self) -> None:
-        if self.runner.status.running or not self.settings.random_path:
-            return
-        path = list(self.settings.random_path)
-        threading.Thread(target=lambda: self._menu_pilot().pick_random(path), daemon=True).start()
+        pilot = self._menu_pilot()
+        pilot.log = lambda m: self._ui_queue.put(lambda m=m: self._menus_status(m))
+        choice = self.settings.char_choice
+        threading.Thread(target=lambda: pilot.navigate(self.menus, choice, lambda: False, timeout=25, once=True),
+                         daemon=True).start()
 
     def _join(self) -> None:
         def run() -> None:

@@ -23,6 +23,7 @@ def user_dir() -> Path:
 
 SETTINGS_FILE = "reglages.json"
 LEARNER_FILE = "apprentissage.json"
+MENUS_FILE = "menus.json"
 ATTACKS_FILE = "attaques.json"
 REPORTS_DIR = "bilans"
 ERRORS_FILE = "erreurs.log"

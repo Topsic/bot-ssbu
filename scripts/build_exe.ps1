@@ -10,6 +10,7 @@ $commit = (git rev-parse --short HEAD) 2>$null
 if (-not $commit) { $commit = "inconnue" }
 "VERSION = `"$commit du $(Get-Date -Format 'dd/MM HH:mm')`"" | Out-File -Encoding utf8 bot\_build.py
 uv run --with pyinstaller pyinstaller --noconfirm --clean --windowed --name BotSSBU `
+    --paths . --collect-submodules bot `
     --collect-data customtkinter `
     --collect-binaries vgamepad --collect-data vgamepad `
     --add-data "plugin\prebuilt;plugin\prebuilt" `

@@ -510,6 +510,9 @@ class Brain:
         dy = bot.y - opp.y
         facing_bot = sign(dx) == opp.facing or opp.status == S.ATTACK_AIR or opp.status in S.SPECIALS
         reach = 34 if opp.status in S.SLOW_STARTUP or opp.status == S.ATTACK_DASH else 26
+        known = self.attacks.poke_range(opp.kind)
+        if known is not None:
+            reach = max(reach, known + 6)       # perso à épée : on sait qu'il touche plus loin
         return facing_bot and abs(dx) < reach and -15 < dy < 25
 
     def _defend(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
@@ -526,6 +529,12 @@ class Brain:
                     self._calm_frames += 1
                     return None              # pas encore : on se défendra pile au bon moment
                 t = known
+            elif self.attacks.will_hit(bot, opp) is False and opp.status not in S.SMASH_CHARGE:
+                # coup déjà vu, et il sait qu'il ne le touchera pas : ni bouclier ni esquive inutile,
+                # il reste libre de punir le coup dans le vide
+                self._calm_frames += 1
+                self.doing = "sait que ce coup ne le touche pas"
+                return None
         if opp.status in S.SMASH_CHARGE and (t is not None or abs(opp.x - bot.x) < 32):
             pad = self._vs_smash_charge(bot, opp)
             if pad is not None:

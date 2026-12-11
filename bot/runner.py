@@ -24,6 +24,7 @@ from collections import Counter
 
 from .attackbook import AttackBook
 from .database import open_database
+from .paths import MENUS_FILE
 from .paths import ATTACKS_FILE, LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
 from .settings import Settings
 from .stats import MatchStats
@@ -348,6 +349,12 @@ class BotRunner:
             return s is not None and s.in_match and s.frame > end_frame + 5
 
         pilot = MenuPilot(self.gamepad, self._stop.is_set, lambda m: setattr(self.status, "message", m))
+        from .screen import MenuKnowledge
+        knowledge = MenuKnowledge.load(user_dir() / MENUS_FILE)
+        if knowledge.ready():
+            # il a appris les menus : il regarde l'écran et sait où il est
+            pilot.navigate(knowledge, self.settings.char_choice, new_match_started)
+            return
         path = self.settings.random_path if self.settings.random_char else []
         pilot.new_game(path, new_match_started)
 

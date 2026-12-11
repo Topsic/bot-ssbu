@@ -94,6 +94,12 @@ class AttackBook:
                 best = info.front if best is None else max(best, info.front)
         return best
 
+    def will_hit(self, bot: Fighter, opp: Fighter) -> Optional[bool]:
+        """Ce coup va-t-il toucher le bot ? True / False si le coup est connu, None si jamais vu."""
+        if self.get(opp.kind, opp.status) is None:
+            return None
+        return self.threat(bot, opp) is not None
+
     def threat(self, bot: Fighter, opp: Fighter, margin: float = 5.0) -> Optional[int]:
         """Frames avant que l'attaque en cours de l'adversaire touche le bot (None = pas de danger)."""
         info = self.get(opp.kind, opp.status)
@@ -103,9 +109,10 @@ class AttackBook:
         if not charging and opp.action_frame > info.startup + 2:
             return None                     # la partie dangereuse est passée (ou en cours : vue en direct)
         face = opp.facing or 1.0
-        rel = (bot.x - opp.x) * face        # > 0 : le bot est devant l'adversaire
         # pendant le démarrage, l'adversaire peut encore avancer (attaque en course, etc.)
         frames = 0 if charging else max(0, int(info.startup - opp.action_frame))
+        # où sera le bot quand le coup sortira (s'il court, il peut entrer dans le coup... ou en sortir)
+        rel = (bot.x + bot.vx * frames - opp.x) * face     # > 0 : le bot est devant l'adversaire
         drift = abs(opp.vx) * frames
         hb_front, hb_back = info.front + margin + drift, info.back + margin
         if not (-hb_back <= rel <= hb_front):
