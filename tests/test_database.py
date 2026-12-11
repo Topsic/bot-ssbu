@@ -89,3 +89,29 @@ def test_learning_is_on_in_every_mode(tmp_path, monkeypatch):
     for mode in ("god", "humain", "coaching", "entrainement"):
         r = BotRunner(Settings(mode=mode, learning=True), Pad_())
         assert r.brain.learner is not None, mode
+
+
+def test_brain_page_shows_what_was_learned(tmp_path):
+    from bot.attackbook import AttackBook, AttackInfo
+    from bot.brainmap import collect, render
+    db = BotDatabase(tmp_path / "bot.db")
+    learner = OptionLearner()
+    learner._update("approche|k21", "aerial", 2.0)
+    db.save_learner(learner)
+    book = AttackBook()
+    book.attacks[f"21:{S.ATTACK_S4}"] = AttackInfo(13, 32, 4, 16, -2, 15, 6)
+    db.save_attacks(book)
+    data = collect(db)
+    marth = data["chars"][0]
+    assert marth["name"] == "Marth"
+    assert marth["attacks"][0]["move"] == "Smash avant"
+    assert "Approche (à distance)" in marth["learned"]
+    assert "aérien" in data["general"]["Approche (à distance)"][0]["option"]
+    html = render(data)
+    assert html.startswith("<!DOCTYPE html>") and "Marth" in html and "__DATA__" not in html
+
+
+def test_brain_page_with_an_empty_database(tmp_path):
+    from bot.brainmap import collect, render
+    html = render(collect(BotDatabase(tmp_path / "vide.db")))
+    assert "Le cerveau du bot" in html

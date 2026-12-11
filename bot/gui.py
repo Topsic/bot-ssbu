@@ -15,7 +15,7 @@ from .checks import fix, run_checks
 from .difficulty import LEVELS
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .hotkeys import HELP, GlobalHotkeys
-from .paths import ERRORS_FILE, MENUS_FILE, REPORTS_DIR, show_error, user_dir
+from .paths import ERRORS_FILE, MENUS_FILE, REPORTS_DIR, log_error, show_error, user_dir
 from .runner import BotRunner
 from .settings import MODES, Settings
 
@@ -413,12 +413,25 @@ class App(ctk.CTk):
     def _build_report(self, tab) -> None:
         self.progress = ctk.CTkLabel(tab, text="", anchor="w", justify="left", font=("Segoe UI", 13, "bold"))
         self.progress.pack(fill="x", pady=(0, 6))
+        ctk.CTkButton(tab, text="Voir le cerveau du bot (ce qu'il a appris)", command=self._open_brain).pack(pady=(0, 8))
         self._refresh_progress()
         self.report_box = ctk.CTkTextbox(tab, font=("Consolas", 13), wrap="word")
         self.report_box.pack(fill="both", expand=True)
         self.report_box.insert("end", "Le bilan s'affiche ici à la fin de chaque match.")
         self.report_box.configure(state="disabled")
         ctk.CTkButton(tab, text="📂 Ouvrir le dossier des bilans", command=self._open_reports).pack(pady=6)
+
+    def _open_brain(self) -> None:
+        db = getattr(self.runner, "db", None)
+        if db is None:
+            self.progress.configure(text="Base de données indisponible : impossible d'afficher le cerveau.")
+            return
+        from .brainmap import open_brain
+        try:
+            open_brain(db, user_dir())
+        except Exception:
+            log_error("page du cerveau")
+            self.progress.configure(text="Erreur en créant la page du cerveau (voir erreurs.log).")
 
     def _refresh_progress(self) -> None:
         db = getattr(self.runner, "db", None)
