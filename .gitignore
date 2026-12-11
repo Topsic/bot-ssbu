@@ -1,0 +1,29 @@
+# Environnement Python (recréé par INSTALLER.bat)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Compilation du plugin Rust (le .nro prêt à l'emploi est dans plugin/prebuilt/)
+plugin/target/
+*.elf
+
+# Fichiers perso / éditeurs / système
+.idea/
+.vscode/
+.claude/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Données de jeu : ne jamais publier de ROM, clés ou sauvegardes
+*.nsp
+*.xci
+*.keys
+prod.keys
+title.keys

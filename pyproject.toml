@@ -1,0 +1,20 @@
+[project]
+name = "bot-ssbu"
+version = "2.0.0"
+description = "Bot Super Smash Bros. Ultimate pour l'émulateur Ryujinx, avec 6 niveaux de difficulté"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pymem>=1.13 ; sys_platform == 'win32'",
+    "vgamepad>=0.1 ; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
