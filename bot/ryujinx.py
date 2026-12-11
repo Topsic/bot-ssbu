@@ -13,7 +13,7 @@ import sys
 import time
 from typing import Callable, Iterator, Optional, Tuple
 
-from .telemetry import (FRAME_COUNT_OFFSET, PACKET_SIZE, TELEMETRY_MAGIC, GameState,
+from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, TELEMETRY_MAGIC, GameState,
                         parse_packet)
 
 PROCESS_NAMES = ("Ryujinx.exe", "Ryujinx.Ava.exe", "Ryujinx")
@@ -129,6 +129,21 @@ class RyujinxReader:
         if state is None:  # le jeu a été relancé : il faudra rechercher le paquet
             self.address = None
         return state
+
+    def set_intangible(self, player_index: int, on: bool) -> bool:
+        """Demande au plugin de rendre le joueur intangible (les coups le traversent). Renvoie True si écrit."""
+        if self.address is None or self.pm is None:
+            return False
+        addr = self.address + COMMANDS_OFFSET
+        try:
+            current = self.pm.read_bytes(addr, 1)[0]
+            bit = 1 << player_index
+            value = (current | bit) if on else (current & ~bit & 0xFF)
+            if value != current:
+                self.pm.write_bytes(addr, bytes([value]), 1)
+            return True
+        except Exception:
+            return False
 
     def wait_next_frame(self, timeout: float = 0.25) -> Optional[GameState]:
         """Attend que le jeu passe à la frame suivante, puis renvoie l'état."""

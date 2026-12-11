@@ -72,6 +72,8 @@ const KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN: i32 = 0x1;
 const FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD: i32 = 0x6;
 const FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME: i32 = 0x13;
 const FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID: i32 = 0x10000000;
+// HitStatus (lua_const.rs) : NORMAL = 0, XLU = 2 (intangible : les coups et les grabs passent à travers)
+const HIT_STATUS_XLU: i32 = 0x2;
 const FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT: i32 = 0x10000002;
 const FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT_MAX: i32 = 0x10000003;
 const FIGHTER_INSTANCE_WORK_ID_FLAG_DISABLE_ESCAPE_AIR: i32 = 0x20000099;
@@ -263,7 +265,8 @@ pub struct RawTelemetryPacket {
     pub is_in_match: u8,
     pub is_training_mode: u8,
     pub player_count: u8,
-    pub _pad_header: u8,
+    /// Commandes écrites par le bot Python : bit 0 = joueur 1 intangible, bit 1 = joueur 2 intangible.
+    pub commands: u8,
     pub stage: RawStageGeometry,
     pub fighters: [RawFighterState; 2],
 }
@@ -275,7 +278,7 @@ static mut TELEMETRY_PACKET: RawTelemetryPacket = RawTelemetryPacket {
     is_in_match: 0,
     is_training_mode: 0,
     player_count: 2,
-    _pad_header: 0,
+    commands: 0,
     stage: RawStageGeometry {
         stage_id: 1,
         blastzone_left: -240.0,
@@ -324,6 +327,7 @@ type FnIsReadyGo = unsafe extern "C" fn(*mut c_void) -> bool;
 type FnGetFighterInfo = unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void;
 type FnStockCount = unsafe extern "C" fn(*mut c_void) -> u64;
 type FnGetCmdFlagCat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+type FnSetWhole = unsafe extern "C" fn(*mut c_void, i32, i32);
 
 struct SmashApi {
     pos_x: Option<FnBomaF32>,
@@ -344,6 +348,7 @@ struct SmashApi {
     is_attack: Option<FnIsAttack>,
     attack_data: Option<FnAttackData>,
     is_ottotto: Option<FnOttotto>,
+    hit_set_whole: Option<FnSetWhole>,
     get_kind: Option<FnBomaI32>,
     get_fighter_info: Option<FnGetFighterInfo>,
     stock_count: Option<FnStockCount>,
@@ -368,6 +373,7 @@ static mut API: SmashApi = SmashApi {
     is_attack: None,
     attack_data: None,
     is_ottotto: None,
+    hit_set_whole: None,
     get_kind: None,
     get_fighter_info: None,
     stock_count: None,
@@ -408,6 +414,7 @@ unsafe fn init_smash_api() {
     API.is_attack = lookup_fn(b"_ZN3app8lua_bind28AttackModule__is_attack_implEPNS_26BattleObjectModuleAccessorEib\0");
     API.attack_data = lookup_fn(b"_ZN3app8lua_bind30AttackModule__attack_data_implEPNS_26BattleObjectModuleAccessorEib\0");
     API.is_ottotto = lookup_fn(b"_ZN3app8lua_bind29GroundModule__is_ottotto_implEPNS_26BattleObjectModuleAccessorEf\0");
+    API.hit_set_whole = lookup_fn(b"_ZN3app8lua_bind25HitModule__set_whole_implEPNS_26BattleObjectModuleAccessorENS_9HitStatusEi\0");
     API.get_kind = lookup_fn(b"_ZN3app7utility8get_kindEPKNS_26BattleObjectModuleAccessorE\0");
     API.get_fighter_info = lookup_fn(b"_ZN3app8lua_bind44FighterManager__get_fighter_information_implEPNS_14FighterManagerENS_14FighterEntryIDE\0");
     API.stock_count = lookup_fn(b"_ZN3app8lua_bind36FighterInformation__stock_count_implEPNS_18FighterInformationE\0");
@@ -451,12 +458,30 @@ unsafe extern "C" fn hook_get_command_flag_cat(boma: *mut c_void, category: i32)
     res
 }
 
+static mut INTANGIBLE_APPLIED: [bool; 2] = [false; 2];
+
+/// Mode Intangible : le bot Python écrit un bit par joueur dans `commands`.
+/// Réappliqué à chaque frame, car chaque changement d'état du perso remet sa hitbox de corps à la normale.
+unsafe fn apply_commands(boma: *mut c_void, slot: usize) {
+    let Some(set_whole) = API.hit_set_whole else { return };
+    let commands = core::ptr::read_volatile(core::ptr::addr_of!(TELEMETRY_PACKET.commands));
+    let want = (commands >> slot) & 1 == 1;
+    if want {
+        set_whole(boma, HIT_STATUS_XLU, 0);
+        INTANGIBLE_APPLIED[slot] = true;
+    } else if INTANGIBLE_APPLIED[slot] {
+        set_whole(boma, HIT_STATUS_NORMAL, 0);
+        INTANGIBLE_APPLIED[slot] = false;
+    }
+}
+
 unsafe fn export_fighter_state(boma: *mut c_void) {
     let Some(work_int) = API.work_get_int else { return };
     let slot = work_int(boma, FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID) as usize;
     if slot >= 2 {
         return;
     }
+    apply_commands(boma, slot);
 
     let pos_x = API.pos_x.map(|f| f(boma)).unwrap_or(0.0);
     let pos_y = API.pos_y.map(|f| f(boma)).unwrap_or(0.0);

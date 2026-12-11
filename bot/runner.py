@@ -78,6 +78,7 @@ class BotRunner:
         self._slot_known = settings.slot in ("1", "2")
         # « boîte noire » : les 2 dernières minutes de ce que le bot voit et fait, pour comprendre un bug
         self._trace: "collections.deque[str]" = collections.deque(maxlen=7200)
+        self._commands_sent: Optional[tuple] = None
 
     # ------------------------------------------------------------ réglages
     def apply_settings(self) -> None:
@@ -86,6 +87,7 @@ class BotRunner:
         self.brain.style = s.style
         self.brain.drill = s.drill if s.mode == "entrainement" else None
         self.brain.taunt = s.taunt
+        self.brain.intangible = s.intangible
         self.brain.learner = self.learner if (s.learning and s.mode in ("god", "coaching")) else None
         self.status.level_label = self.brain.level.label
 
@@ -205,6 +207,7 @@ class BotRunner:
 
                 if self.settings.mode == "coaching" and self.dda.update(state.bot, state.opp):
                     self.brain.set_level(interpolate(self.dda.skill))
+                self._sync_commands(reader, state.frame)
                 pad = self.brain.step(state)
                 self.gamepad.send(pad)
                 self._record(state, pad)
@@ -238,10 +241,27 @@ class BotRunner:
             self.gamepad.release()
             self._save_learning()
             try:
+                for i in (0, 1):
+                    reader.set_intangible(i, False)    # on rend le bot normal en quittant
+            except Exception:
+                pass
+            try:
                 reader.close()
             except Exception:
                 pass
             st.running = False
+
+    def _sync_commands(self, reader, frame: int) -> None:
+        """Envoie au plugin l'ordre « intangible » pour le bot (et jamais pour toi)."""
+        want = (self.bot_index, self.settings.intangible and self._slot_known)
+        # on réécrit aussi toutes les 2 s : le jeu a pu être relancé entre-temps
+        if want == self._commands_sent and frame % 120:
+            return
+        setter = getattr(reader, "set_intangible", None)
+        if setter is None:
+            return
+        ok = setter(self.bot_index, want[1]) and setter(1 - self.bot_index, False)
+        self._commands_sent = want if ok else None
 
     def _record(self, state, pad: Pad) -> None:
         b, o, st = state.bot, state.opp, self.brain.stage
