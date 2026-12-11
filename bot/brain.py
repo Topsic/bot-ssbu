@@ -233,6 +233,8 @@ class Brain:
         bot = state.bot
         real_opp = state.opp
         self.history.append(real_opp)
+        self.stage.set_blocks(bot.blocks + real_opp.blocks,
+                              known=bot.materials is not None or real_opp.materials is not None)
         self.stage.observe(bot)
         self.stage.observe(real_opp)
         self.attacks.observe(real_opp)      # apprend les attaques de l'adversaire...
@@ -528,7 +530,8 @@ class Brain:
 
         # Steve : un bloc sous ses pieds dès qu'il tombe à hauteur du rebord. Il s'y pose, ce qui lui
         # rend son saut et son haut+B : la remontée la plus sûre du jeu.
-        if self._is_steve(bot) and not self._block_used and bot.vy <= 0 and below > -8 and dx > 8:
+        if (self._is_steve(bot) and self._can_block(bot) and not self._block_used and bot.vy <= 0
+                and below > -8 and dx > 8):
             self._block_used = True
             self.doing = "pose un bloc pour remonter"
             return self._start(A.down_b())
@@ -907,7 +910,7 @@ class Brain:
             return self._start(A.dsmash())
 
         # Steve : un bloc posé sur le rebord le recouvre ; l'adversaire ne peut plus s'y accrocher
-        if (self._is_steve(bot) and bot.grounded and dist_edge < 12 and not opp.on_ledge
+        if (self._is_steve(bot) and self._can_block(bot) and bot.grounded and dist_edge < 12 and not opp.on_ledge
                 and self.tick - self._ledge_block_at > 240 and not self.stage.ledge_covered(side)
                 and opp.y < self.stage.floor + 10):
             if bot.facing != side:
@@ -943,6 +946,25 @@ class Brain:
     def _mine_action(self) -> Action:
         self._last_mine = self.tick
         return A.mine()
+
+    @staticmethod
+    def _has(f: Fighter, material: str, n: int = 1) -> bool:
+        """Steve a-t-il cette ressource ? Inconnu (ancien plugin) : on suppose que oui."""
+        return f.materials is None or f.materials.get(material, 0) >= n
+
+    @staticmethod
+    def _can_block(f: Fighter) -> bool:
+        """Un bloc se fabrique avec de la terre, du bois ou de la pierre (sinon rien ne sort)."""
+        m = f.materials
+        return m is None or (m.get("terre", 0) + m.get("bois", 0) + m.get("pierre", 0)) > 0
+
+    @staticmethod
+    def _needs_materials(f: Fighter) -> bool:
+        """Miner seulement s'il en manque : peu de fer (wagonnet, enclume) ou de quoi faire des blocs."""
+        m = f.materials
+        if m is None:
+            return True
+        return m.get("fer", 0) < 3 or (m.get("terre", 0) + m.get("bois", 0) + m.get("pierre", 0)) < 8
 
     @staticmethod
     def _is_steve(f: Fighter) -> bool:
@@ -1065,9 +1087,14 @@ class Brain:
 
         # Steve loin de toi : il mine (bois, pierre, fer, de quoi avoir ses meilleurs coups)
         if (self._is_steve(bot) and bot.grounded and adx > 55 and self.tick - self._last_mine > 180
-                and not (opp.status in S.ATTACKS and adx < 70)):
+                and self._needs_materials(bot) and not (opp.status in S.ATTACKS and adx < 70)):
             self.doing = "mine"
             return self._start(self._mine_action())
+
+        # un bloc de Steve entre nous, à hauteur du corps : on saute par-dessus au lieu de foncer dedans
+        if bot.grounded and adx > 8 and self.stage.block_between(bot.x, opp.x, bot.y):
+            self.doing = "saute le bloc"
+            return self._start(A.jump(d))
 
         if adx > 50:
             target = self.stage.clamp(opp.x)
@@ -1103,10 +1130,10 @@ class Brain:
             }
             if self._is_steve(bot) and bot.grounded:
                 # Steve : miner quand il est loin (bois, pierre, fer pour ses coups), wagonnet pour arriver
-                options["mine"] = (3.0 if adx > 55 and self.tick - self._last_mine > 120 else 0,
-                                   self._mine_action)
-                options["wagonnet"] = (1.5 if opp.grounded and abs(dy) < 6 and adx < 80 else 0,
-                                       lambda: A.minecart(d))
+                options["mine"] = (3.0 if adx > 55 and self.tick - self._last_mine > 120
+                                   and self._needs_materials(bot) else 0, self._mine_action)
+                options["wagonnet"] = (1.5 if opp.grounded and abs(dy) < 6 and adx < 80
+                                       and self._has(bot, "fer") else 0, lambda: A.minecart(d))
             return self._pick("approche", options, bot, opp)
 
         # proche

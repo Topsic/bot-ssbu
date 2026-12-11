@@ -29,7 +29,8 @@ def run_collect(brain: Brain, bot: Fighter, opp: Fighter, frames: int):
 # --- format binaire partagé avec le plugin ------------------------------------
 def test_packet_size_matches_plugin_layout():
     # en-tête 20 + stage 36+6*16 + 2 combattants * (80 + hurtbox 16 + 4 hitboxes * 40)
-    assert PACKET_SIZE == 20 + (36 + 6 * 16) + 2 * (80 + 16 + 4 * 40)
+    v1 = 20 + (36 + 6 * 16) + 2 * (80 + 16 + 4 * 40)
+    assert PACKET_SIZE == v1 + 2 * (8 + 8 * 12)        # + ressources et blocs de Steve (version 2)
 
 
 def test_packet_roundtrip_and_slot_choice():

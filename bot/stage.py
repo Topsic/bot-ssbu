@@ -15,6 +15,7 @@ from .telemetry import Fighter
 
 PLATFORM_BIN = 4.0   # précision horizontale des plateformes apprises
 BLOCK_LIFE = 60 * 12  # un bloc de Steve vu il y a plus de 12 s est sans doute cassé ou disparu
+BLOCK_HALF = 5.0      # demi-largeur d'un bloc de Steve (approximative)
 
 
 class StageModel:
@@ -30,6 +31,9 @@ class StageModel:
         self.ledge_seen = {-1: False, 1: False}
         self._platform_cells: Dict[Tuple[int, int], int] = {}   # (x, y) arrondis -> dernier tick vu
         self._block_cells: Dict[Tuple[int, int], int] = {}      # sol temporaire (blocs de Steve)
+        self._real_blocks: List[Tuple[float, float]] = []        # blocs lus par le plugin (x, y)
+        self._real_known = False                                 # le plugin lit les blocs (un Steve est là)
+        self.block_top = 0.0     # hauteur du dessus d'un bloc par rapport à sa position (apprise)
         self._tick = 0
 
     # -- géométrie déduite -------------------------------------------------
@@ -68,6 +72,11 @@ class StageModel:
             return
         if not f.grounded:
             return
+        on_real = self._standing_on_real_block(f)
+        if on_real is not None:
+            # quelqu'un debout sur un vrai bloc : on apprend où est le dessus d'un bloc
+            self.block_top += 0.2 * ((f.y - on_real[1]) - self.block_top)
+            return
         if self._is_block(f):
             # debout hors de la scène connue (ou sous son sol) : c'est un bloc posé par Steve, pas la scène.
             # On le retient à part, sans toucher aux bords ni au sol de la map.
@@ -95,9 +104,31 @@ class StageModel:
         under = f.y < self.floor - 3 and self.ledge_seen[-1] and self.ledge_seen[1]
         return outside or under
 
+    def set_blocks(self, blocks: List[Tuple[float, float]], known: bool) -> None:
+        """Les blocs lus directement par le plugin (positions exactes, même sans personne dessus)."""
+        self._real_blocks = list(blocks)
+        self._real_known = known
+
+    def _standing_on_real_block(self, f: Fighter):
+        for bx, by in self._real_blocks:
+            if abs(f.x - bx) <= BLOCK_HALF and -3 <= f.y - by <= 14 and not (
+                    self.over_stage(f.x) and abs(f.y - self.floor) < 1.5):
+                return bx, by
+        return None
+
     def blocks(self) -> List[Tuple[float, float, float]]:
-        """Blocs (sol temporaire) vus récemment : (x_min, x_max, y)."""
-        return self._cells_to_spans(self._block_cells, BLOCK_LIFE)
+        """Blocs (sol temporaire) : (x_min, x_max, y du dessus). Lus par le plugin quand c'est possible,
+        sinon devinés là où quelqu'un tient debout hors de la scène."""
+        real = [(bx - BLOCK_HALF, bx + BLOCK_HALF, by + self.block_top) for bx, by in self._real_blocks]
+        if self._real_known:
+            return real
+        return real + self._cells_to_spans(self._block_cells, BLOCK_LIFE)
+
+    def block_between(self, x1: float, x2: float, y: float) -> bool:
+        """Un bloc posé au sol entre ces deux points, à hauteur du corps (un mur)."""
+        lo, hi = min(x1, x2), max(x1, x2)
+        return any(x_max > lo + 3 and x_min < hi - 3 and y < top <= y + 20
+                   for x_min, x_max, top in self.blocks())
 
     def ledge_covered(self, side: float) -> bool:
         """Un bloc recouvre ce rebord (on ne peut plus s'y accrocher : il faut remonter par-dessus)."""

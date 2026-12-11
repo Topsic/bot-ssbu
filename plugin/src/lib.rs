@@ -91,7 +91,21 @@ const HIT_STATUS_NORMAL: i32 = 0x0;
 // STRUCTURES C-PACKED IDENTIQUES À RYUJINX_READER.PY (PYMEM ZERO-COPY)
 // ============================================================================
 
-const TELEMETRY_STRUCT_VERSION: u32 = 1;
+const TELEMETRY_STRUCT_VERSION: u32 = 2;   // 2 : ajout des ressources et des blocs de Steve
+const MAX_PICKEL_BLOCKS: usize = 8;
+
+// Steve (valeurs de skyline-smash, src/lua_const.rs)
+const FIGHTER_KIND_PICKEL: i32 = 0x58;
+const FIGHTER_PICKEL_GENERATE_ARTICLE_BUILDING: i32 = 0x7;
+const PICKEL_MATERIALS: [i32; 7] = [
+    0x100000BE, // MATERIAL_NUM_WOOD
+    0x100000BF, // MATERIAL_NUM_STONE
+    0x100000C0, // MATERIAL_NUM_IRON
+    0x100000C1, // MATERIAL_NUM_GOLD
+    0x100000C2, // MATERIAL_NUM_RED_STONE
+    0x100000C3, // MATERIAL_NUM_DIAMOND
+    0x100000BD, // MATERIAL_NUM_GRADE_1 (terre)
+];
 const MAX_ACTIVE_HITBOXES: usize = 4;
 const MAX_STAGE_PLATFORMS: usize = 6;
 
@@ -258,6 +272,32 @@ impl RawFighterState {
 
 #[repr(C, packed)]
 #[derive(Copy, Clone)]
+pub struct RawBlock {
+    pub active: u8,
+    pub _pad: [u8; 3],
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C, packed)]
+#[derive(Copy, Clone)]
+pub struct RawPickel {
+    /// bois, pierre, fer, or, redstone, diamant, terre ; 0xFF partout si ce n'est pas Steve
+    pub materials: [u8; 7],
+    pub block_count: u8,
+    pub blocks: [RawBlock; MAX_PICKEL_BLOCKS],
+}
+
+impl RawPickel {
+    const NONE: Self = Self {
+        materials: [0xFF; 7],
+        block_count: 0,
+        blocks: [RawBlock { active: 0, _pad: [0; 3], x: 0.0, y: 0.0 }; MAX_PICKEL_BLOCKS],
+    };
+}
+
+#[repr(C, packed)]
+#[derive(Copy, Clone)]
 pub struct RawTelemetryPacket {
     pub magic: [u8; 8],
     pub version: u32,
@@ -269,6 +309,7 @@ pub struct RawTelemetryPacket {
     pub commands: u8,
     pub stage: RawStageGeometry,
     pub fighters: [RawFighterState; 2],
+    pub pickel: [RawPickel; 2],
 }
 
 static mut TELEMETRY_PACKET: RawTelemetryPacket = RawTelemetryPacket {
@@ -299,6 +340,7 @@ static mut TELEMETRY_PACKET: RawTelemetryPacket = RawTelemetryPacket {
         }; MAX_STAGE_PLATFORMS],
     },
     fighters: [RawFighterState::ZERO; 2],
+    pickel: [RawPickel::NONE; 2],
 };
 
 static FRAME_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -328,6 +370,10 @@ type FnGetFighterInfo = unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void;
 type FnStockCount = unsafe extern "C" fn(*mut c_void) -> u64;
 type FnGetCmdFlagCat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 type FnSetWhole = unsafe extern "C" fn(*mut c_void, i32, i32);
+type FnArticleNum = unsafe extern "C" fn(*mut c_void, i32) -> u64;
+type FnArticleFromNo = unsafe extern "C" fn(*mut c_void, i32, i32) -> *mut c_void;
+type FnArticleObjectId = unsafe extern "C" fn(*mut c_void) -> u64;
+type FnObjectAccessor = unsafe extern "C" fn(u32) -> *mut c_void;
 
 struct SmashApi {
     pos_x: Option<FnBomaF32>,
@@ -352,6 +398,11 @@ struct SmashApi {
     get_kind: Option<FnBomaI32>,
     get_fighter_info: Option<FnGetFighterInfo>,
     stock_count: Option<FnStockCount>,
+    article_exist: Option<FnBomaIntBool>,
+    article_num: Option<FnArticleNum>,
+    article_from_no: Option<FnArticleFromNo>,
+    article_object_id: Option<FnArticleObjectId>,
+    object_accessor: Option<FnObjectAccessor>,
 }
 
 static mut API: SmashApi = SmashApi {
@@ -377,6 +428,11 @@ static mut API: SmashApi = SmashApi {
     get_kind: None,
     get_fighter_info: None,
     stock_count: None,
+    article_exist: None,
+    article_num: None,
+    article_from_no: None,
+    article_object_id: None,
+    object_accessor: None,
 };
 
 static mut ORIG_IS_READY_GO: Option<FnIsReadyGo> = None;
@@ -418,6 +474,11 @@ unsafe fn init_smash_api() {
     API.get_kind = lookup_fn(b"_ZN3app7utility8get_kindEPKNS_26BattleObjectModuleAccessorE\0");
     API.get_fighter_info = lookup_fn(b"_ZN3app8lua_bind44FighterManager__get_fighter_information_implEPNS_14FighterManagerENS_14FighterEntryIDE\0");
     API.stock_count = lookup_fn(b"_ZN3app8lua_bind36FighterInformation__stock_count_implEPNS_18FighterInformationE\0");
+    API.article_exist = lookup_fn(b"_ZN3app8lua_bind28ArticleModule__is_exist_implEPNS_26BattleObjectModuleAccessorEi\0");
+    API.article_num = lookup_fn(b"_ZN3app8lua_bind27ArticleModule__get_num_implEPNS_26BattleObjectModuleAccessorEi\0");
+    API.article_from_no = lookup_fn(b"_ZN3app8lua_bind39ArticleModule__get_article_from_no_implEPNS_26BattleObjectModuleAccessorEii\0");
+    API.article_object_id = lookup_fn(b"_ZN3app8lua_bind34Article__get_battle_object_id_implEPNS_7ArticleE\0");
+    API.object_accessor = lookup_fn(b"_ZN3app16sv_battle_object15module_accessorEj\0");
     APIS_RESOLVED.store(true, Ordering::Release);
 }
 
@@ -567,6 +628,12 @@ unsafe fn export_fighter_state(boma: *mut c_void) {
     }
     NANA_HITBOXES[slot] = [RawHitbox::ZERO; MAX_ACTIVE_HITBOXES];   // Nana morte : plus rien à ajouter
 
+    TELEMETRY_PACKET.pickel[slot] = if f_kind == FIGHTER_KIND_PICKEL {
+        read_pickel(boma, work_int)
+    } else {
+        RawPickel::NONE
+    };
+
     let f = &mut TELEMETRY_PACKET.fighters[slot];
     f.fighter_kind = f_kind;
     f.pos_x = pos_x;
@@ -605,6 +672,44 @@ unsafe fn export_fighter_state(boma: *mut c_void) {
         TELEMETRY_PACKET.is_in_match = 1;
         TELEMETRY_PACKET.frame_count = FRAME_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
     }
+}
+
+/// Steve : ses ressources et la position de ses blocs posés.
+/// Chaque appel est protégé : un pointeur nul ou un numéro hors limite n'est jamais suivi.
+unsafe fn read_pickel(boma: *mut c_void, work_int: FnBomaIntI32) -> RawPickel {
+    let mut out = RawPickel::NONE;
+    for (i, id) in PICKEL_MATERIALS.iter().enumerate() {
+        out.materials[i] = work_int(boma, *id).clamp(0, 254) as u8;
+    }
+    let (Some(exist), Some(num), Some(from_no), Some(obj_id), Some(accessor), Some(px), Some(py)) = (
+        API.article_exist, API.article_num, API.article_from_no, API.article_object_id,
+        API.object_accessor, API.pos_x, API.pos_y,
+    ) else {
+        return out;
+    };
+    if !exist(boma, FIGHTER_PICKEL_GENERATE_ARTICLE_BUILDING) {
+        return out;
+    }
+    let n = (num(boma, FIGHTER_PICKEL_GENERATE_ARTICLE_BUILDING) as usize).min(MAX_PICKEL_BLOCKS);
+    let mut k = 0;
+    for no in 0..n {
+        let article = from_no(boma, FIGHTER_PICKEL_GENERATE_ARTICLE_BUILDING, no as i32);
+        if article.is_null() {
+            continue;
+        }
+        let id = obj_id(article) as u32;
+        if id == 0 || id == 0x5000_0000 {
+            continue;
+        }
+        let block = accessor(id);
+        if block.is_null() {
+            continue;
+        }
+        out.blocks[k] = RawBlock { active: 1, _pad: [0; 3], x: px(block), y: py(block) };
+        k += 1;
+    }
+    out.block_count = k as u8;
+    out
 }
 
 // ============================================================================

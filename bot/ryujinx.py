@@ -14,8 +14,8 @@ import time
 from array import array
 from typing import Callable, Iterator, Optional, Tuple
 
-from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, TELEMETRY_MAGIC, GameState,
-                        parse_packet)
+from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, PACKET_V1_SIZE, TELEMETRY_MAGIC,
+                        GameState, parse_packet)
 
 PROCESS_NAMES = ("Ryujinx.exe", "Ryujinx.Ava.exe", "Ryujinx")
 MEM_COMMIT = 0x1000
@@ -155,9 +155,16 @@ class RyujinxReader:
                              "(lance un combat)")
         return False
 
+    def _read_packet(self, addr: int) -> bytes:
+        """Le paquet complet ; un ancien plugin a un paquet plus court (on ne lit pas au-delà s'il le faut)."""
+        try:
+            return self.pm.read_bytes(addr, PACKET_SIZE)
+        except Exception:
+            return self.pm.read_bytes(addr, PACKET_V1_SIZE)
+
     def _valid(self, addr: int) -> bool:
         try:
-            data = self.pm.read_bytes(addr, PACKET_SIZE)
+            data = self._read_packet(addr)
         except Exception:
             return False
         return parse_packet(data, self.bot_index) is not None
@@ -167,7 +174,7 @@ class RyujinxReader:
         if self.address is None:
             return None
         try:
-            data = self.pm.read_bytes(self.address, PACKET_SIZE)
+            data = self._read_packet(self.address)
         except Exception:
             self.address = None
             return None

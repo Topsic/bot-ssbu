@@ -82,3 +82,69 @@ def test_steve_mines_when_far():
     known_stage(b)
     pads = [b.step(st(Fighter(x=-60, kind=STEVE), Fighter(x=60), 300 + i)) for i in range(5)]
     assert b.doing == "mine" and all(p.b for p in pads)
+
+
+# --- données lues par le plugin (version 2 du paquet) ------------------------------------------
+from bot.telemetry import PACKET_V1_SIZE, build_packet, parse_packet  # noqa: E402
+
+
+def test_packet_carries_materials_and_blocks():
+    data = build_packet(5, ({"fighter_kind": STEVE}, {}),
+                        steve=({"materials": {"fer": 3, "bois": 12}, "blocks": [(80.0, -10.0), (-20.0, 0.0)]},
+                               None))
+    s = parse_packet(data, bot_index=0)
+    assert s.bot.materials["fer"] == 3 and s.bot.materials["bois"] == 12 and s.bot.materials["diamant"] == 0
+    assert s.bot.blocks == [(80.0, -10.0), (-20.0, 0.0)]
+    assert s.opp.materials is None and s.opp.blocks == []
+
+
+def test_old_plugin_still_works_without_steve_data():
+    data = bytearray(build_packet(5, ({"pos_x": 12.0}, {})))
+    data[8:12] = (1).to_bytes(4, "little")                     # version 1 : ancien plugin
+    s = parse_packet(bytes(data[:PACKET_V1_SIZE]), bot_index=0)
+    assert s is not None and s.bot.x == 12.0 and s.bot.materials is None
+
+
+def test_no_block_without_materials():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    empty = {"bois": 0, "pierre": 0, "terre": 0, "fer": 0, "or": 0, "redstone": 0, "diamant": 0}
+    pads = [b.step(st(Fighter(x=100, y=-12, vy=-1.0, grounded=False, kind=STEVE, jumps_left=0,
+                              materials=empty), Fighter(x=0), 100 + i)) for i in range(3)]
+    assert not any(p.ly < -0.5 and p.b for p in pads)
+
+
+def test_does_not_mine_when_rich():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    rich = {"bois": 30, "pierre": 20, "terre": 10, "fer": 6, "or": 1, "redstone": 0, "diamant": 0}
+    for i in range(5):
+        b.step(st(Fighter(x=-60, kind=STEVE, materials=rich), Fighter(x=60), 300 + i))
+    assert b.doing != "mine"
+
+
+def test_real_blocks_are_seen_without_anyone_on_them():
+    m = StageModel()
+    for x in range(-70, 71, 10):
+        m.observe(Fighter(x=x, y=0))
+    m.observe(Fighter(x=-72, y=-5, on_ledge=True, grounded=False))
+    m.observe(Fighter(x=72, y=-5, on_ledge=True, grounded=False))
+    m.set_blocks([(73.0, 0.0)], known=True)
+    assert m.ledge_covered(1)
+    m.set_blocks([(20.0, 0.0)], known=True)
+    m.observe(Fighter(x=20, y=10))                  # quelqu'un monte dessus : le dessus est à +10
+    for _ in range(30):
+        m.observe(Fighter(x=20, y=10))
+    assert abs(m.block_top - 10) < 1 and m.floor == 0
+    assert m.block_between(0, 40, 0)                # un mur entre x=0 et x=40
+
+
+def test_jumps_over_a_block_wall():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    b.stage.block_top = 10.0
+    blocks = [(10.0, 0.0)]
+    steve = Fighter(x=30, kind=STEVE, blocks=blocks,
+                    materials={"bois": 5, "pierre": 0, "terre": 0, "fer": 0, "or": 0, "redstone": 0, "diamant": 0})
+    pads = [b.step(st(Fighter(x=-10), steve, 400 + i)) for i in range(3)]
+    assert pads[0].jump and pads[0].lx > 0, b.doing
