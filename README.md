@@ -1,60 +1,128 @@
 # Bot SSBU pour Ryujinx
 
-Un bot contre lequel tu peux jouer à **Super Smash Bros. Ultimate** sur l'émulateur **Ryujinx**,
-avec **6 niveaux de difficulté**, de "Débutant" à **"Parfait"**.
+Un bot contre lequel tu peux jouer à **Super Smash Bros. Ultimate** sur l'émulateur **Ryujinx**.
 
-Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hitboxes et animations.
-Il joue ensuite avec une manette virtuelle, exactement comme un deuxième joueur.
+Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hitboxes, bouclier, invincibilité et animations. Il joue ensuite avec une manette virtuelle, exactement comme un deuxième joueur. Il n'y a aucune lecture d'écran, donc aucun retard.
 
-## Les niveaux
+## Ce qu'il sait faire
 
-| Niveau | Réaction | Ce qu'il fait |
-|---|---|---|
-| 1 - Débutant | ~0,6 s | Se protège rarement, fait souvent n'importe quoi, ne tech presque jamais |
-| 2 - Facile | ~0,45 s | Punit parfois, remontées correctes |
-| 3 - Moyen | ~0,3 s | Bouclier et tech une fois sur deux, punit les grosses erreurs |
-| 4 - Difficile | ~0,2 s | Bonne DI, garde le rebord, retient tes habitudes |
-| 5 - Expert | ~0,12 s | Presque tout réussi, punit hors bouclier |
-| 6 - **Parfait** | **0 frame** | Réagit dès la frame où ton attaque apparaît en RAM, **aucune erreur** d'exécution : bouclier ou parade parfaite, tech, DI, punitions, remontées et 2-frames réussis à 100 % |
+- **3 modes + 6 niveaux** :
+  - **God Mode** : réaction en 0 frame et aucune erreur. Bouclier, parade parfaite, tech, DI, punitions hors bouclier, 2-frames au rebord et remontées réussis à 100 %.
+  - **Human-Like** : réagit comme un bon joueur (12 à 18 frames), avec des erreurs de spacing et des combos pas toujours optimaux.
+  - **Coaching adaptatif** : il ajuste son niveau en continu pour rester *juste un peu* meilleur que toi, et **apprend ce qui marche contre toi** pendant que tu joues. Il retient tout d'une session à l'autre.
+  - **6 niveaux fixes**, de Débutant à Parfait.
+- **Entraînements ciblés** : remontée (il t'éjecte et garde le rebord), bouclier et parade (il attaque sans arrêt), punition (il fait exprès des attaques risquées).
+- **4 styles** : Équilibré, Agressif, Défensif, Piégeur.
+- **Il connaît les 89 combattants**, avec la qualité de remontée de chacun, et **s'adapte à n'importe quelle map** : il apprend les bords, le sol et les plateformes en quelques secondes.
+- **Il chambre** : t-bag et nargue quand il te prend une vie (désactivable).
+- **Bilan de fin de match** : dégâts, techs ratés, roulades, et tes habitudes repérées, avec des **conseils pour progresser**.
+- **Confort** :
+  - **overlay** par-dessus le jeu, qui montre le niveau, l'action du bot et les dégâts ;
+  - **raccourcis clavier en jeu** pour changer de niveau sans quitter Smash ;
+  - **détection automatique** du joueur que contrôle le bot ;
+  - onglet **Vérifications**, avec un bouton *Réparer* sur chaque problème.
 
-Tu peux changer de niveau **en plein combat** dans la fenêtre du bot.
+> **God Mode, ça veut dire zéro erreur d'exécution et zéro temps de réaction.**
+> Il ne connaît que les stratégies programmées dans `bot/brain.py`. Par exemple, le plugin ne lit pas encore
+> les projectiles, donc le bot ne les voit pas. Ce n'est pas un dieu, mais il ne rate rien de ce qu'il sait faire.
 
-> "Parfait", ça veut dire zéro erreur d'exécution et zéro temps de réaction. Il ne connaît
-> pourtant que les stratégies programmées dans `bot/brain.py`. Les projectiles, par exemple,
-> ne sont pas encore lus par le plugin, donc il ne les voit pas. Ce n'est pas un dieu, mais il ne rate rien de ce qu'il sait faire.
+## Le plus simple : la version .exe
 
-## Ce qu'il faut
+Va dans **Releases** (colonne de droite sur GitHub), télécharge `BotSSBU-windows.zip` et décompresse-le. Lance ensuite **`BotSSBU.exe`** : pas besoin d'installer Python.
 
-- Windows 10 ou 11
-- Ryujinx avec Super Smash Bros. Ultimate **v13.0.x** (ton propre dump du jeu)
-- Une connexion internet pour la première installation
+Dans l'onglet **Vérifications**, clique sur *Réparer* pour chaque ligne rouge. Les boutons installent ViGEmBus et le plugin. Passe ensuite directement à **« Jouer contre le bot »** plus bas.
 
-## Installation (une seule fois)
+Si tu préfères installer depuis le code source, suis l'installation pas à pas ci-dessous.
 
-1. Télécharge le projet (bouton vert **Code → Download ZIP** sur GitHub, ou `git clone`) et décompresse-le.
-2. Double-clique sur **`INSTALLER.bat`**. Il installe :
-   - Python et les 2 petites bibliothèques du bot (`pymem`, `vgamepad`) dans un dossier `.venv` ;
-   - le pilote de manette virtuelle **ViGEmBus** (accepte la fenêtre administrateur) ;
-   - **Skyline** et le plugin du bot dans le dossier de Ryujinx.
-3. Si c'était la première installation de ViGEmBus, **redémarre le PC**.
+## Ce qu'il faut avant de commencer
 
-Ryujinx en mode *portable* ? Lance-le avant l'installateur : le script trouvera le dossier `portable` tout seul.
+- **Windows 10 ou 11**
+- **Ryujinx** déjà installé, qui lance Smash correctement (tu dois pouvoir faire un combat normal)
+- **Super Smash Bros. Ultimate en version 13.0.x**, ta propre copie. Pour vérifier : dans Ryujinx, la
+  colonne *Version* de la liste des jeux doit afficher `13.0.x`. Sinon, installe la mise à jour 13.0.x
+  (clic droit sur le jeu → *Gérer les mises à jour*).
+- Une **connexion internet** pour la première installation (environ 50 Mo à télécharger)
+
+Pas besoin d'installer Python toi-même : l'installateur s'en charge.
+
+## Installation pas à pas (une seule fois)
+
+### Étape 1 : récupérer le projet
+
+- **Sans git** : sur la page GitHub du projet, bouton vert **Code** → **Download ZIP**.
+  Fais ensuite clic droit sur le ZIP → **Extraire tout...** et mets le dossier où tu veux, par exemple `Documents\bot-ssbu`.
+- **Avec git** :
+  ```powershell
+  git clone <adresse-du-depot> bot-ssbu
+  ```
+
+> Ne lance rien depuis l'intérieur du ZIP : extrais-le d'abord.
+
+### Étape 2 : lancer l'installateur
+
+1. **Ferme Ryujinx** s'il est ouvert, sauf si tu utilises Ryujinx en mode *portable*. Dans ce cas, laisse-le ouvert pour que l'installateur trouve son dossier.
+2. Double-clique sur **`INSTALLER.bat`**.
+   - Si Windows affiche *"Windows a protégé votre ordinateur"*, clique sur **Informations complémentaires**, puis sur **Exécuter quand même**.
+3. Laisse-le travailler. Il fait 3 choses, et tu verras les étapes défiler :
+
+   | Étape affichée | Ce qu'elle fait |
+   |---|---|
+   | `Python et dependances` | Télécharge Python et les 2 petites bibliothèques du bot dans un dossier `.venv` |
+   | `Pilote de manette virtuelle (ViGEmBus)` | Installe le pilote qui crée la manette du bot. **Une fenêtre administrateur s'ouvre : clique sur Oui**, puis accepte l'installation |
+   | `Plugin Skyline dans Ryujinx` | Copie Skyline et le plugin du bot dans le dossier des mods de Ryujinx |
+
+4. À la fin, tu dois lire **`Installation terminee`** en vert.
+   En cas de problème, une ligne rouge **`ERREUR D'INSTALLATION : ...`** s'affiche : regarde le tableau *Problèmes d'installation* plus bas.
+
+### Étape 3 : redémarrer le PC
+
+Si c'est la première fois que ViGEmBus est installé, **redémarre le PC**, sinon la manette virtuelle n'apparaîtra pas.
+
+### Étape 4 : vérifier que tout est bon
+
+1. Double-clique sur **`LANCER_LE_BOT.bat`**. La fenêtre du bot s'ouvre.
+2. En bas, la ligne *Manette* doit afficher **`Manette virtuelle active (XInput Controller)`**.
+3. Ouvre Ryujinx, fais clic droit sur Smash → **Gérer les mods** : **skyline** doit apparaître et être **coché**.
+
+Si les 3 points sont bons, l'installation est finie. Passe à *Jouer contre le bot*.
+
+### Problèmes d'installation
+
+| Message | Solution |
+|---|---|
+| `uv introuvable apres installation` | Redémarre le PC puis relance `INSTALLER.bat`. |
+| `uv sync a echoue` | Vérifie ta connexion internet, désactive un éventuel VPN ou proxy, puis relance. |
+| `winget absent` | Installe ViGEmBus à la main : [page des versions de ViGEmBus](https://github.com/nefarius/ViGEmBus/releases), fichier `ViGEmBus_..._x64_x86_arm64.exe`. Redémarre ensuite le PC. |
+| La fenêtre administrateur a été refusée | Relance `INSTALLER.bat` et clique sur **Oui** cette fois. |
+| "Manette virtuelle indisponible" au lancement | ViGEmBus n'est pas actif : redémarre le PC. Si ça persiste, installe-le à la main (voir la ligne `winget absent`). |
+| skyline n'apparaît pas dans *Gérer les mods* | Ryujinx utilise sûrement un autre dossier, par exemple en mode portable. Ouvre PowerShell dans le dossier du bot et indique le bon dossier : `powershell -ExecutionPolicy Bypass -File plugin\install_plugin.ps1 -RyujinxDataDir "C:\chemin\vers\Ryujinx\portable"` |
+| La fenêtre de l'installateur se ferme tout de suite | Fais clic droit sur `INSTALLER.bat` → **Exécuter en tant qu'administrateur**. |
 
 ## Jouer contre le bot
 
-1. Lance **`LANCER_LE_BOT.bat`**. La fenêtre doit afficher *"Manette virtuelle active"*.
-   Lance toujours le bot **avant** de configurer les manettes, sinon Ryujinx ne voit pas la manette virtuelle.
-2. Dans Ryujinx :
+1. Lance **`LANCER_LE_BOT.bat`**, ou `BotSSBU.exe`. Lance toujours le bot **avant** de configurer les manettes, sinon Ryujinx ne voit pas la manette virtuelle.
+2. Onglet **Vérifications** : tout doit être vert.
+3. Dans Ryujinx, une seule fois :
    - clic droit sur Smash → **Gérer les mods** → vérifie que **skyline** est coché ;
    - **Options → Paramètres → Entrées** :
      - **Joueur 1** : ta manette ou ton clavier ;
      - **Joueur 2** : `XInput Controller`, type **Pro Controller**. Clique sur *Charger* si les touches sont vides, puis *Sauvegarder*.
-3. Lance Smash et va en **Combat**. Au choix des persos, mets la case du joueur 2 sur **Joueur** (pas ORD/CPU).
-   Avec les boutons *Rejoindre (L+R)*, flèches et *A* de la fenêtre du bot, tu peux choisir le perso du bot.
-4. Clique sur **▶ Démarrer** puis lance le combat. Le bot trouve le plugin tout seul au début du combat, en quelques secondes.
-5. Tu peux laisser le bot allumé entre les combats. Si tu veux naviguer dans les menus, clique sur **■ Arrêter**.
+4. Lance Smash et va en **Combat**. Au choix des persos, mets la case du joueur 2 sur **Joueur** (pas ORD/CPU). Les boutons *Rejoindre (L+R)*, les flèches et *A* de l'onglet Vérifications te servent à choisir le perso du bot.
+5. Onglet **Jouer** : choisis le mode, puis clique sur **▶ DÉMARRER** et lance le combat. Au début du combat, le bot trouve le plugin et vérifie tout seul quel joueur il contrôle : il bouge un peu à gauche et à droite.
+6. À la fin du match, l'onglet **Bilan** affiche tes stats et des conseils. Tous les bilans sont aussi enregistrés dans `%APPDATA%\BotSSBU\bilans`.
 
 Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames du jeu.
+
+### Raccourcis clavier (marchent même quand Smash est au premier plan)
+
+| Raccourci | Effet |
+|---|---|
+| `Ctrl+Maj+1` … `Ctrl+Maj+6` | Niveau Débutant … Parfait |
+| `Ctrl+Maj+G` | God Mode |
+| `Ctrl+Maj+H` | Human-Like |
+| `Ctrl+Maj+A` | Coaching adaptatif |
+| `Ctrl+Maj+P` | Pause / reprise du bot |
+| `Ctrl+Maj+O` | Afficher / cacher l'overlay |
 
 ## Dépannage
 
@@ -64,31 +132,25 @@ Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames d
 | "Plugin introuvable" | Le mod **skyline** doit être coché, le jeu en v13.0.x, et un **combat** doit être en cours. Lance `DIAGNOSTIC.bat` pour voir ce que le bot lit. |
 | Le bot ne bouge pas | Le joueur 2 doit être réglé sur "Joueur" (pas ORD), et `XInput Controller` assigné au joueur 2 dans Ryujinx. |
 | Attaque et spécial inversés | Dans la fenêtre du bot, passe *Boutons* de `nintendo` à `xbox`. |
-| Le bot joue le mauvais perso (toi !) | Mets *Le bot joue en* sur le bon numéro de joueur. |
+| Le bot joue le mauvais perso (toi !) | Laisse *Le bot joue en* sur « Détection automatique », ou choisis le bon numéro. |
+| Je veux remettre l'apprentissage à zéro | Supprime `%APPDATA%\BotSSBU\apprentissage.json`. |
 | Erreur de permission | Si Ryujinx tourne en administrateur, lance aussi le bot en administrateur. |
 
 ## Pour les curieux / développeurs
 
-```
-bot/
-  brain.py       le cerveau : défense, punitions, remontée, rebord, neutre
-  difficulty.py  les 6 niveaux (tous les réglages sont là)
-  actions.py     les enchaînements de touches (saut court + aérien, chope, smash...)
-  stage.py       apprend la taille du terrain pendant le combat
-  profiler.py    retient tes habitudes (bouclier, options au rebord)
-  telemetry.py   format des données envoyées par le plugin
-  ryujinx.py     lecture de la RAM de Ryujinx
-  gamepad.py     manette virtuelle
-  runner.py      boucle temps réel
-  gui.py         la fenêtre
-plugin/          plugin Skyline (Rust) qui exporte l'état du jeu + binaires prêts à l'emploi
-tests/           tests automatiques (pytest)
-```
+Toute l'architecture est expliquée dans **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** :
+- le diagramme qui montre comment communiquent le lecteur RAM, le cerveau et la manette ;
+- la lecture mémoire ;
+- les 3 modes et le DDA ;
+- l'apprentissage en direct ;
+- les maths de la fonction de récompense de la remontée.
 
-Lancer sans fenêtre : `.venv\Scripts\python -m bot --console -d parfait -j 2`
+Commandes utiles :
 
-Lancer les tests : `uv run --with pytest pytest`
-
-Recompiler le plugin (Rust requis) : `powershell -File plugin\install_plugin.ps1 -Rebuild`
+- Lancer sans fenêtre : `.venv\Scripts\python -m bot --console -m god`
+- Lancer les tests : `uv run --with pytest pytest`
+- Construire le .exe : `powershell -File scripts\build_exe.ps1`
+- Publier une Release : pousse un tag `v*` (exemple : `git tag v2.1.0 && git push --tags`). GitHub construit le .exe et le met dans les Releases.
+- Recompiler le plugin (Rust requis) : `powershell -File plugin\install_plugin.ps1 -Rebuild`
 
 Ce projet ne contient aucun fichier de Nintendo. Utilise-le uniquement avec ta propre copie du jeu.

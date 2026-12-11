@@ -1,0 +1,25 @@
+name: Release .exe
+
+# Crée une Release GitHub avec BotSSBU-windows.zip quand on pousse un tag v*, ex : git tag v2.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Tests
+        run: uv run --python 3.12 --with pytest pytest -q
+      - name: Build
+        shell: pwsh
+        run: ./scripts/build_exe.ps1
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/BotSSBU-windows.zip
+          generate_release_notes: true

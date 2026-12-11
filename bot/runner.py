@@ -1,45 +1,95 @@
 """
 Boucle temps réel : lit une frame dans Ryujinx -> le cerveau décide -> la manette appuie.
 Tourne dans un thread pour que l'interface reste fluide.
+
+Gère aussi : les modes (God / Human-Like / Coaching / niveau fixe / entraînement), le DDA,
+l'apprentissage en direct, la détection automatique du joueur du bot et les bilans de match.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
 
 from .brain import Brain
-from .difficulty import Difficulty
-from .gamepad import NEUTRAL, VirtualGamepad
+from .dda import DifficultyController
+from .difficulty import HUMAN, LEVELS, get_level, interpolate
+from .gamepad import NEUTRAL, Pad, VirtualGamepad
+from .learner import OptionLearner
+from .paths import LEARNER_FILE, REPORTS_DIR, user_dir
+from .settings import Settings
+from .stats import MatchStats
 
 
 @dataclass
 class Status:
     running: bool = False
+    paused: bool = False
     message: str = "Arrêté"
     fps: float = 0.0
     doing: str = ""
+    level_label: str = ""
     bot_percent: float = 0.0
     opp_percent: float = 0.0
+    bot_stocks: int = 0
+    opp_stocks: int = 0
+    bot_char: str = ""
+    opp_char: str = ""
+    bot_player: int = 0
     opponent_habits: str = ""
-    frames: int = field(default=0)
+    learned: int = 0
+    last_report: str = ""
+    frames: int = 0
+
+
+def level_for(settings: Settings, skill: float):
+    if settings.mode == "god":
+        return LEVELS["parfait"]
+    if settings.mode == "humain":
+        return HUMAN
+    if settings.mode == "coaching":
+        return interpolate(skill)
+    if settings.mode == "entrainement":
+        return LEVELS["difficile"]
+    return get_level(settings.level)
 
 
 class BotRunner:
-    def __init__(self, level: Difficulty, bot_index: int, gamepad: VirtualGamepad,
-                 reader_factory: Optional[Callable[[int], object]] = None) -> None:
-        self.brain = Brain(level)
-        self.bot_index = bot_index
+    def __init__(self, settings: Settings, gamepad: VirtualGamepad,
+                 reader_factory: Optional[Callable[[int], object]] = None,
+                 on_report: Optional[Callable[[str], None]] = None) -> None:
+        self.settings = settings
         self.gamepad = gamepad
         self.status = Status()
+        self.dda = DifficultyController()
+        self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
+        self.brain = Brain(level_for(settings, self.dda.skill))
+        self.apply_settings()
+        self.stats = MatchStats()
         self._reader_factory = reader_factory
+        self._on_report = on_report
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self.bot_index = 1 if settings.slot != "1" else 0
+        self._slot_known = settings.slot in ("1", "2")
 
-    def set_level(self, level: Difficulty) -> None:
-        self.brain.set_level(level)
+    # ------------------------------------------------------------ réglages
+    def apply_settings(self) -> None:
+        s = self.settings
+        self.brain.set_level(level_for(s, self.dda.skill))
+        self.brain.style = s.style
+        self.brain.drill = s.drill if s.mode == "entrainement" else None
+        self.brain.taunt = s.taunt
+        self.brain.learner = self.learner if (s.learning and s.mode in ("god", "coaching")) else None
+        self.status.level_label = self.brain.level.label
+
+    def toggle_pause(self) -> None:
+        self.status.paused = not self.status.paused
+        if self.status.paused:
+            self.gamepad.release()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -53,19 +103,53 @@ class BotRunner:
         if self._thread:
             self._thread.join(timeout=2.0)
         self.gamepad.release()
+        self._save_learning()
         self.status.running = False
         self.status.message = "Arrêté"
 
-    # ----------------------------------------------------------------
+    def _save_learning(self) -> None:
+        try:
+            self.learner.save(user_dir() / LEARNER_FILE)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------ boucle
     def _make_reader(self):
         if self._reader_factory:
             return self._reader_factory(self.bot_index)
         from .ryujinx import RyujinxReader
         return RyujinxReader(self.bot_index)
 
+    def _detect_slot(self, reader) -> None:
+        """Bouge le stick de la manette virtuelle et regarde quel perso réagit."""
+        st = self.status
+        st.message = "Détection du joueur du bot..."
+        score = 0.0
+        for direction in (1.0, -1.0, 1.0, -1.0):
+            start = reader.wait_next_frame(timeout=0.5)
+            if start is None:
+                return
+            for _ in range(12):
+                self.gamepad.send(Pad(lx=direction))
+                last = reader.wait_next_frame(timeout=0.5)
+                if last is None:
+                    return
+            self.gamepad.send(NEUTRAL)
+            # bot_index actuel : last.bot ; l'autre : last.opp
+            score += direction * ((last.bot.x - start.bot.x) - (last.opp.x - start.opp.x))
+        if abs(score) < 4:
+            return  # personne n'a bougé (pause ? menu ?) : on réessaiera
+        if score < 0:
+            self.bot_index = 1 - self.bot_index
+            reader.bot_index = self.bot_index
+        self._slot_known = True
+        st.bot_player = self.bot_index + 1
+        self.brain.reset()
+
     def _loop(self) -> None:
         st = self.status
         st.running = True
+        st.bot_player = self.bot_index + 1 if self._slot_known else 0
         try:
             reader = self._make_reader()
         except Exception as exc:
@@ -76,15 +160,16 @@ class BotRunner:
         last_fps_time = time.perf_counter()
         frames_since = 0
         idle_sent = False
+        last_save = time.perf_counter()
         try:
             while not self._stop.is_set():
                 if getattr(reader, "address", 1) is None:
-                    st.message = "Recherche de Ryujinx et du plugin... (lance un combat)"
+                    st.message = "Recherche du plugin... (lance un combat)"
                     self.gamepad.release()
                     try:
                         if not reader.find_packet(progress=lambda m: setattr(st, "message", m)):
-                            st.message = ("Plugin introuvable : vérifie que Ryujinx est lancé, que le "
-                                          "mod skyline est coché et qu'un combat a commencé.")
+                            st.message = ("Plugin introuvable : Ryujinx lancé ? mod skyline coché ? "
+                                          "combat en cours ?")
                             self._stop.wait(2.0)
                             continue
                     except PermissionError as exc:
@@ -94,16 +179,32 @@ class BotRunner:
                     self.brain.reset()
 
                 state = reader.wait_next_frame(timeout=0.25)
-                if state is None:
+                if state is None or st.paused:
                     if not idle_sent:
                         self.gamepad.send(NEUTRAL)
                         idle_sent = True
-                    st.message = "En attente du jeu (pause / menu)"
+                    if state is None:
+                        st.message = "En attente du jeu (pause / menu)"
+                    else:
+                        st.message = "En pause (Ctrl+Maj+P pour reprendre)"
                     continue
                 idle_sent = False
 
+                if not state.in_match:
+                    self._end_match()
+                    st.message = "Hors combat"
+                    continue
+                if not self._slot_known:
+                    self._detect_slot(reader)
+                    continue
+
+                if self.settings.mode == "coaching" and self.dda.update(state.bot, state.opp):
+                    self.brain.set_level(interpolate(self.dda.skill))
                 pad = self.brain.step(state)
                 self.gamepad.send(pad)
+                self.stats.observe(state)
+                if self.stats.finished:
+                    self._end_match()
 
                 frames_since += 1
                 st.frames += 1
@@ -112,17 +213,42 @@ class BotRunner:
                     st.fps = frames_since / (now - last_fps_time)
                     frames_since = 0
                     last_fps_time = now
-                st.message = "En combat" if state.in_match else "Hors combat"
+                if now - last_save > 60:
+                    self._save_learning()
+                    last_save = now
+                st.message = "En combat"
                 st.doing = self.brain.doing
-                st.bot_percent = state.bot.percent
-                st.opp_percent = state.opp.percent
+                st.level_label = self.brain.level.label
+                st.bot_percent, st.opp_percent = state.bot.percent, state.opp.percent
+                st.bot_stocks, st.opp_stocks = state.bot.stocks, state.opp.stocks
+                st.bot_char, st.opp_char = self.brain.char.name, self.brain.opp_char.name
+                st.bot_player = self.bot_index + 1
                 st.opponent_habits = self.brain.profile.summary()
+                st.learned = self.learner.updates
         except Exception as exc:  # on affiche l'erreur au lieu de planter en silence
             st.message = f"Erreur : {type(exc).__name__}: {exc}"
         finally:
             self.gamepad.release()
+            self._save_learning()
             try:
                 reader.close()
             except Exception:
                 pass
             st.running = False
+
+    def _end_match(self) -> None:
+        if self.stats.frames < 600:      # moins de 10 s : pas un vrai match
+            self.stats = MatchStats()
+            return
+        report = self.stats.report()
+        try:
+            self.stats.save(user_dir() / REPORTS_DIR)
+        except OSError:
+            pass
+        self.status.last_report = report
+        if self._on_report:
+            self._on_report(report)
+        self.stats = MatchStats()
+        self._save_learning()
+        if self.settings.slot == "auto":
+            self._slot_known = False      # au prochain match, on revérifie qui est le bot

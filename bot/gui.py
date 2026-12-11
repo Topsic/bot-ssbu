@@ -1,106 +1,243 @@
-"""Fenêtre de contrôle du bot (tkinter, inclus avec Python : rien à installer)."""
+"""Fenêtre de contrôle du bot (CustomTkinter) + overlay par-dessus le jeu."""
 
 from __future__ import annotations
 
+import os
+import queue
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk
+from typing import Dict, List
 
-from .difficulty import DEFAULT_LEVEL, LEVELS, get_level
+import customtkinter as ctk
+
+from .brain import DRILLS, STYLE_LABELS
+from .checks import fix, run_checks
+from .difficulty import LEVELS
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
+from .hotkeys import HELP, GlobalHotkeys
+from .paths import REPORTS_DIR, user_dir
 from .runner import BotRunner
+from .settings import MODES, Settings
 
-LEVEL_BY_LABEL = {lv.label: lv for lv in LEVELS.values()}
+GREEN, RED, ORANGE, GREY = "#2ecc71", "#e74c3c", "#f39c12", "#7f8c8d"
 
 
-class App:
-    def __init__(self, root: tk.Tk, level: str = DEFAULT_LEVEL, slot: int = 2,
-                 layout: str = "nintendo") -> None:
-        self.root = root
-        root.title("Bot SSBU - Ryujinx")
-        root.resizable(False, False)
-        self.gamepad = VirtualGamepad(layout)
-        self.runner: BotRunner | None = None
+def _inverse(d: Dict) -> Dict:
+    return {v: k for k, v in d.items()}
 
-        frm = ttk.Frame(root, padding=12)
-        frm.grid()
 
-        ttk.Label(frm, text="Bot Smash Bros. Ultimate", font=("Segoe UI", 14, "bold")).grid(
-            columnspan=2, pady=(0, 8))
+class Overlay(ctk.CTkToplevel):
+    """Bandeau semi-transparent toujours au premier plan (déplaçable à la souris)."""
 
-        ttk.Label(frm, text="Difficulté :").grid(row=1, column=0, sticky="w")
-        self.level_var = tk.StringVar(value=get_level(level).label)
-        level_box = ttk.Combobox(frm, textvariable=self.level_var, state="readonly", width=26,
-                                 values=[lv.label for lv in LEVELS.values()])
-        level_box.grid(row=1, column=1, sticky="w", pady=2)
-        level_box.bind("<<ComboboxSelected>>", self._on_level)
+    def __init__(self, master) -> None:
+        super().__init__(master)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.attributes("-alpha", 0.85)
+        self.geometry(f"+{self.winfo_screenwidth() // 2 - 230}+8")
+        self.label = ctk.CTkLabel(self, text="", font=("Segoe UI", 15, "bold"), padx=14, pady=6,
+                                  fg_color="#111111", corner_radius=10)
+        self.label.pack()
+        self.label.bind("<ButtonPress-1>", self._grab)
+        self.label.bind("<B1-Motion>", self._drag)
+        self._off = (0, 0)
 
-        ttk.Label(frm, text="Le bot joue en :").grid(row=2, column=0, sticky="w")
-        self.slot_var = tk.StringVar(value=f"Joueur {slot}")
-        ttk.Combobox(frm, textvariable=self.slot_var, state="readonly", width=26,
-                     values=["Joueur 1", "Joueur 2"]).grid(row=2, column=1, sticky="w", pady=2)
+    def _grab(self, e) -> None:
+        self._off = (e.x, e.y)
 
-        ttk.Label(frm, text="Boutons :").grid(row=3, column=0, sticky="w")
-        self.layout_var = tk.StringVar(value=layout)
-        layout_box = ttk.Combobox(frm, textvariable=self.layout_var, state="readonly", width=26,
-                                  values=["nintendo", "xbox"])
-        layout_box.grid(row=3, column=1, sticky="w", pady=2)
-        layout_box.bind("<<ComboboxSelected>>",
-                        lambda _e: setattr(self.gamepad, "layout", self.layout_var.get()))
+    def _drag(self, e) -> None:
+        self.geometry(f"+{e.x_root - self._off[0]}+{e.y_root - self._off[1]}")
 
-        buttons = ttk.Frame(frm)
-        buttons.grid(row=4, columnspan=2, pady=8)
-        self.start_btn = ttk.Button(buttons, text="▶ Démarrer", command=self.start)
-        self.start_btn.grid(row=0, column=0, padx=4)
-        ttk.Button(buttons, text="■ Arrêter", command=self.stop).grid(row=0, column=1, padx=4)
+    def show(self, text: str) -> None:
+        self.label.configure(text=text)
 
-        menu = ttk.LabelFrame(frm, text="Manette du bot dans les menus", padding=6)
-        menu.grid(row=5, columnspan=2, sticky="we")
-        ttk.Button(menu, text="Rejoindre (L+R)", command=self._join).grid(row=0, column=0, columnspan=2)
-        for col, (txt, lx, ly) in enumerate([("◀", -1, 0), ("▲", 0, 1), ("▼", 0, -1), ("▶", 1, 0)]):
-            ttk.Button(menu, text=txt, width=3,
-                       command=lambda x=lx, y=ly: self._pulse(Pad(lx=x, ly=y), 0.12)).grid(
-                row=1, column=col, padx=1, pady=2)
-        ttk.Button(menu, text="A", width=3, command=lambda: self._pulse(Pad(a=True))).grid(row=0, column=2)
-        ttk.Button(menu, text="B", width=3, command=lambda: self._pulse(Pad(b=True))).grid(row=0, column=3)
 
-        self.info = tk.StringVar()
-        ttk.Label(frm, textvariable=self.info, justify="left", width=52).grid(
-            row=6, columnspan=2, sticky="w", pady=(8, 0))
+class App(ctk.CTk):
+    def __init__(self) -> None:
+        super().__init__()
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+        self.title("Bot SSBU - Ryujinx")
+        self.geometry("600x700")
+        self.minsize(560, 640)
 
-        root.protocol("WM_DELETE_WINDOW", self._close)
-        self._refresh()
+        self.settings = Settings.load()
+        self.gamepad = VirtualGamepad(self.settings.layout)
+        self.runner = BotRunner(self.settings, self.gamepad, on_report=self._report_ready)
+        self.hotkeys = GlobalHotkeys() if self.settings.hotkeys else None
+        self.overlay: Overlay | None = None
+        self._report_pending: str | None = None
+        self._ui_queue: "queue.Queue" = queue.Queue()   # les threads passent par ici pour toucher l'interface
 
-    # ---------------------------------------------------------------
-    def _level(self):
-        return LEVEL_BY_LABEL[self.level_var.get()]
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=16, pady=(14, 4))
+        ctk.CTkLabel(header, text="Bot Smash Bros. Ultimate", font=("Segoe UI", 22, "bold")).pack(side="left")
+        self.pill = ctk.CTkLabel(header, text="  ARRÊTÉ  ", fg_color=GREY, corner_radius=12,
+                                 font=("Segoe UI", 12, "bold"))
+        self.pill.pack(side="right")
 
-    def _on_level(self, _event=None) -> None:
-        if self.runner:
-            self.runner.set_level(self._level())
+        tabs = ctk.CTkTabview(self)
+        tabs.pack(fill="both", expand=True, padx=12, pady=8)
+        self._build_play(tabs.add("Jouer"))
+        self._build_checks(tabs.add("Vérifications"))
+        self._build_report(tabs.add("Bilan"))
+        self._build_help(tabs.add("Aide"))
 
-    def start(self) -> None:
-        if self.runner and self.runner.status.running:
-            return
-        slot = 0 if self.slot_var.get().endswith("1") else 1
-        self.gamepad.layout = self.layout_var.get()
-        self.runner = BotRunner(self._level(), slot, self.gamepad)
-        self.runner.start()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self._sync_visibility()
+        self._refresh_checks()
+        self._tick()
 
-    def stop(self) -> None:
-        if self.runner:
+    # =============================================================== onglet Jouer
+    def _row(self, parent, label: str, values: List[str], current: str, command) -> ctk.CTkOptionMenu:
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=3)
+        ctk.CTkLabel(row, text=label, width=150, anchor="w").pack(side="left")
+        menu = ctk.CTkOptionMenu(row, values=values, command=command, width=300)
+        menu.set(current)
+        menu.pack(side="left")
+        row.menu = menu
+        return row
+
+    def _build_play(self, tab) -> None:
+        s = self.settings
+        self.mode_row = self._row(tab, "Mode", list(MODES.values()), MODES.get(s.mode, MODES["coaching"]),
+                                  lambda v: self._set("mode", _inverse(MODES)[v]))
+        level_labels = {k: lv.label for k, lv in LEVELS.items()}
+        self.level_row = self._row(tab, "Niveau", list(level_labels.values()),
+                                   level_labels.get(s.level, level_labels["moyen"]),
+                                   lambda v: self._set("level", _inverse(level_labels)[v]))
+        drills = {k or "": v for k, v in DRILLS.items() if k}
+        self.drill_row = self._row(tab, "Entraînement", list(drills.values()),
+                                   drills.get(s.drill or "remontee"),
+                                   lambda v: self._set("drill", _inverse(drills)[v]))
+        self._row(tab, "Style de jeu", list(STYLE_LABELS.values()), STYLE_LABELS.get(s.style, "Équilibré"),
+                  lambda v: self._set("style", _inverse(STYLE_LABELS)[v]))
+        slots = {"auto": "Détection automatique", "1": "Joueur 1", "2": "Joueur 2"}
+        self._row(tab, "Le bot joue en", list(slots.values()), slots.get(s.slot, slots["auto"]),
+                  lambda v: self._set("slot", _inverse(slots)[v]))
+        layouts = {"nintendo": "Nintendo (par défaut)", "xbox": "Xbox (si A/B inversés)"}
+        self._row(tab, "Boutons", list(layouts.values()), layouts.get(s.layout),
+                  lambda v: self._set("layout", _inverse(layouts)[v]))
+
+        toggles = ctk.CTkFrame(tab, fg_color="transparent")
+        toggles.pack(fill="x", pady=6)
+        for i, (key, text) in enumerate([("taunt", "T-bag après une vie prise"),
+                                         ("learning", "Apprend tes habitudes"),
+                                         ("overlay", "Overlay en jeu"),
+                                         ("hotkeys", "Raccourcis clavier")]):
+            var = ctk.BooleanVar(value=getattr(s, key))
+            sw = ctk.CTkSwitch(toggles, text=text, variable=var,
+                               command=lambda k=key, v=var: self._set(k, v.get()))
+            sw.grid(row=i // 2, column=i % 2, sticky="w", padx=4, pady=3)
+
+        buttons = ctk.CTkFrame(tab, fg_color="transparent")
+        buttons.pack(fill="x", pady=8)
+        self.start_btn = ctk.CTkButton(buttons, text="▶  DÉMARRER", height=46, font=("Segoe UI", 16, "bold"),
+                                       fg_color=GREEN, hover_color="#27ae60", command=self._toggle_run)
+        self.start_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.pause_btn = ctk.CTkButton(buttons, text="⏸ Pause", height=46, width=110,
+                                       command=self.runner.toggle_pause)
+        self.pause_btn.pack(side="left")
+
+        self.live = ctk.CTkLabel(tab, text="", justify="left", anchor="w", font=("Consolas", 13))
+        self.live.pack(fill="x", pady=4)
+
+    def _set(self, key: str, value) -> None:
+        setattr(self.settings, key, value)
+        self.settings.save()
+        if key == "layout":
+            self.gamepad.layout = value
+        if key == "hotkeys":
+            if value and not self.hotkeys:
+                self.hotkeys = GlobalHotkeys()
+            elif not value and self.hotkeys:
+                self.hotkeys.close()
+                self.hotkeys = None
+        if key == "slot":
+            self.runner._slot_known = value in ("1", "2")
+            if value in ("1", "2"):
+                self.runner.bot_index = int(value) - 1
+        self.runner.apply_settings()
+        self._sync_visibility()
+
+    def _sync_visibility(self) -> None:
+        for row, visible in ((self.level_row, self.settings.mode == "niveau"),
+                             (self.drill_row, self.settings.mode == "entrainement")):
+            if visible:
+                row.pack(fill="x", pady=3, after=self.mode_row)
+            else:
+                row.pack_forget()
+
+    def _toggle_run(self) -> None:
+        if self.runner.status.running:
             self.runner.stop()
+        else:
+            self.runner = BotRunner(self.settings, self.gamepad, on_report=self._report_ready)
+            self.pause_btn.configure(command=self.runner.toggle_pause)
+            self.runner.start()
+
+    # =========================================================== onglet Vérifications
+    def _build_checks(self, tab) -> None:
+        self.checks_box = ctk.CTkFrame(tab, fg_color="transparent")
+        self.checks_box.pack(fill="x")
+        ctk.CTkButton(tab, text="↻ Revérifier", command=self._refresh_checks, width=140).pack(pady=6)
+        self.fix_msg = ctk.CTkLabel(tab, text="", wraplength=520, text_color=ORANGE)
+        self.fix_msg.pack()
+
+        menu = ctk.CTkFrame(tab)
+        menu.pack(fill="x", pady=10)
+        ctk.CTkLabel(menu, text="Manette du bot dans les menus (choix du perso)",
+                     font=("Segoe UI", 13, "bold")).pack(pady=(6, 2))
+        row = ctk.CTkFrame(menu, fg_color="transparent")
+        row.pack(pady=6)
+        ctk.CTkButton(row, text="Rejoindre (L+R)", width=120, command=self._join).pack(side="left", padx=3)
+        for txt, lx, ly in (("◀", -1, 0), ("▲", 0, 1), ("▼", 0, -1), ("▶", 1, 0)):
+            ctk.CTkButton(row, text=txt, width=36,
+                          command=lambda x=lx, y=ly: self._pulse(Pad(lx=x, ly=y), 0.12)).pack(side="left", padx=2)
+        ctk.CTkButton(row, text="A", width=36, command=lambda: self._pulse(Pad(a=True))).pack(side="left", padx=2)
+        ctk.CTkButton(row, text="B", width=36, command=lambda: self._pulse(Pad(b=True))).pack(side="left", padx=2)
+
+    def _refresh_checks(self) -> None:
+        def work() -> None:
+            slot = None if self.settings.slot == "auto" else int(self.settings.slot)
+            results = run_checks(self.gamepad.active, self.settings.ryujinx_dir, slot or 2)
+            self._ui_queue.put(lambda: self._show_checks(results))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_checks(self, results) -> None:
+        for w in self.checks_box.winfo_children():
+            w.destroy()
+        for c in results:
+            row = ctk.CTkFrame(self.checks_box)
+            row.pack(fill="x", pady=3)
+            ctk.CTkLabel(row, text="✔" if c.ok else "✘", text_color=GREEN if c.ok else RED,
+                         font=("Segoe UI", 18, "bold"), width=30).pack(side="left", padx=4)
+            text = ctk.CTkFrame(row, fg_color="transparent")
+            text.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(text, text=c.name, font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x")
+            ctk.CTkLabel(text, text=c.detail, anchor="w", text_color=GREY, wraplength=380,
+                         justify="left").pack(fill="x")
+            if c.fix:
+                ctk.CTkButton(row, text="Réparer", width=80, fg_color=ORANGE,
+                              command=lambda k=c.fix: self._fix(k)).pack(side="right", padx=6)
+
+    def _fix(self, kind: str) -> None:
+        self.fix_msg.configure(text="Réparation en cours...")
+
+        def work() -> None:
+            msg = fix(kind, self.settings.ryujinx_dir)
+            self._ui_queue.put(lambda: (self.fix_msg.configure(text=msg), self._refresh_checks()))
+        threading.Thread(target=work, daemon=True).start()
 
     def _pulse(self, pad: Pad, duration: float = 0.08) -> None:
-        if self.runner and self.runner.status.running:
+        if self.runner.status.running:
             return  # pendant un combat, c'est le bot qui tient la manette
 
         def run() -> None:
             self.gamepad.send(pad)
             time.sleep(duration)
             self.gamepad.send(NEUTRAL)
-
         threading.Thread(target=run, daemon=True).start()
 
     def _join(self) -> None:
@@ -108,31 +245,125 @@ class App:
             self.gamepad.press_raw("LEFT_SHOULDER", "RIGHT_SHOULDER")
             time.sleep(0.15)
             self.gamepad.release()
-
         threading.Thread(target=run, daemon=True).start()
 
-    def _refresh(self) -> None:
-        lines = [f"Manette : {self.gamepad.message}"]
-        if self.runner:
-            st = self.runner.status
-            lines.append(f"État : {st.message}")
-            if st.running:
-                lines.append(f"Vitesse : {st.fps:4.1f} images/s")
-                lines.append(f"Action : {st.doing}")
-                lines.append(f"Dégâts : bot {st.bot_percent:.0f}%  |  toi {st.opp_percent:.0f}%")
-                lines.append(f"Tes habitudes : {st.opponent_habits}")
+    # ================================================================ onglet Bilan
+    def _build_report(self, tab) -> None:
+        self.report_box = ctk.CTkTextbox(tab, font=("Consolas", 13), wrap="word")
+        self.report_box.pack(fill="both", expand=True)
+        self.report_box.insert("end", "Le bilan s'affiche ici à la fin de chaque match.")
+        self.report_box.configure(state="disabled")
+        ctk.CTkButton(tab, text="📂 Ouvrir le dossier des bilans", command=self._open_reports).pack(pady=6)
+
+    def _report_ready(self, report: str) -> None:
+        self._report_pending = report     # appelé depuis le thread du bot : affiché par _tick
+
+    def _open_reports(self) -> None:
+        folder = user_dir() / REPORTS_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)  # type: ignore[attr-defined]
+
+    # ================================================================ onglet Aide
+    def _build_help(self, tab) -> None:
+        text = (
+            "1. Onglet Vérifications : tout doit être vert (bouton Réparer sinon).\n"
+            "2. Dans Ryujinx, la manette du joueur du bot = « XInput Controller ».\n"
+            "3. Lance un combat (case du bot sur Joueur, pas ORD).\n"
+            "4. Clique sur DÉMARRER : le bot trouve tout seul quel joueur il est.\n\n"
+            "Modes :\n"
+            "• God Mode : réaction 0 frame, aucune erreur.\n"
+            "• Human-Like : réagit comme un bon joueur (12-18 frames).\n"
+            "• Coaching adaptatif : s'ajuste pour rester juste un peu\n"
+            "  meilleur que toi, et apprend ce qui marche contre toi.\n"
+            "• Entraînement : il ne fait qu'une chose pour te faire progresser.\n\n"
+            "Raccourcis (même en jeu) :\n" + HELP.replace("   ", "\n")
+        )
+        ctk.CTkLabel(tab, text=text, justify="left", anchor="nw", font=("Segoe UI", 13)).pack(fill="both")
+
+    # ================================================================ rafraîchissement
+    def _handle_hotkeys(self) -> None:
+        if not self.hotkeys:
+            return
+        while not self.hotkeys.events.empty():
+            event = self.hotkeys.events.get()
+            if event == "pause":
+                self.runner.toggle_pause()
+            elif event == "overlay":
+                self._set("overlay", not self.settings.overlay)
+            elif event.startswith("level:"):
+                self.settings.mode = "niveau"
+                self._set("level", event.split(":")[1])
+                self.mode_row.menu.set(MODES["niveau"])
+            elif event.startswith("mode:"):
+                self._set("mode", event.split(":")[1])
+                self.mode_row.menu.set(MODES[self.settings.mode])
+
+    def _tick(self) -> None:
+        while not self._ui_queue.empty():
+            self._ui_queue.get()()
+        self._handle_hotkeys()
+        st = self.runner.status
+        if st.running and st.paused:
+            pill, color = "  PAUSE  ", ORANGE
+        elif st.running and st.message == "En combat":
+            pill, color = "  EN COMBAT  ", GREEN
+        elif st.running:
+            pill, color = "  EN ATTENTE  ", ORANGE
         else:
-            lines.append("État : arrêté")
-        self.info.set("\n".join(lines))
-        self.root.after(200, self._refresh)
+            pill, color = "  ARRÊTÉ  ", GREY
+        self.pill.configure(text=pill, fg_color=color)
+        self.start_btn.configure(text="■  ARRÊTER" if st.running else "▶  DÉMARRER",
+                                 fg_color=RED if st.running else GREEN,
+                                 hover_color="#c0392b" if st.running else "#27ae60")
+        self.pause_btn.configure(text="▶ Reprendre" if st.paused else "⏸ Pause")
+
+        lines = [f"Manette : {self.gamepad.message}", f"État    : {st.message}"]
+        if st.running and st.message == "En combat":
+            lines += [
+                f"Niveau  : {st.level_label}",
+                f"Action  : {st.doing}",
+                f"Bot (J{st.bot_player}) : {st.bot_char:<14} {st.bot_percent:5.0f}%  {'●' * st.bot_stocks}",
+                f"Toi       : {st.opp_char:<14} {st.opp_percent:5.0f}%  {'●' * st.opp_stocks}",
+                f"Habitudes repérées : {st.opponent_habits}",
+                f"Apprentissage : {st.learned} essais analysés   |   {st.fps:4.1f} images/s",
+            ]
+        self.live.configure(text="\n".join(lines))
+
+        if self._report_pending:
+            report, self._report_pending = self._report_pending, None
+            self.report_box.configure(state="normal")
+            self.report_box.delete("1.0", "end")
+            self.report_box.insert("end", report)
+            self.report_box.configure(state="disabled")
+
+        self._update_overlay(st)
+        self.after(100, self._tick)
+
+    def _update_overlay(self, st) -> None:
+        want = self.settings.overlay and st.running
+        if want and self.overlay is None:
+            self.overlay = Overlay(self)
+        elif not want and self.overlay is not None:
+            self.overlay.destroy()
+            self.overlay = None
+        if self.overlay is not None:
+            if st.paused:
+                text = "🤖 Bot en pause  (Ctrl+Maj+P)"
+            elif st.message == "En combat":
+                text = (f"🤖 {st.level_label}  ·  {st.doing}  ·  "
+                        f"bot {st.bot_percent:.0f}% {'●' * st.bot_stocks}  vs  toi {st.opp_percent:.0f}% "
+                        f"{'●' * st.opp_stocks}")
+            else:
+                text = f"🤖 {st.message}"
+            self.overlay.show(text)
 
     def _close(self) -> None:
-        self.stop()
+        self.runner.stop()
+        if self.hotkeys:
+            self.hotkeys.close()
         self.gamepad.release()
-        self.root.destroy()
+        self.destroy()
 
 
-def run_gui(level: str = DEFAULT_LEVEL, slot: int = 2, layout: str = "nintendo") -> None:
-    root = tk.Tk()
-    App(root, level, slot, layout)
-    root.mainloop()
+def run_gui() -> None:
+    App().mainloop()

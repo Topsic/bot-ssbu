@@ -66,6 +66,11 @@ def fast_fall() -> Action:
     return Action("fast fall", _seq((Pad(ly=-1.0), 2), (NEUTRAL, 1)))
 
 
+def platform_drop() -> Action:
+    """Traverser une plateforme fine (bas rapide)."""
+    return Action("descend de la plateforme", _seq((Pad(ly=-1.0), 3), (NEUTRAL, 4)))
+
+
 def drift(d: float, n: int = 1) -> Action:
     return Action("dérive", _seq((Pad(lx=d), n)))
 

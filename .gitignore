@@ -27,3 +27,8 @@ desktop.ini
 *.keys
 prod.keys
 title.keys
+
+# Build de la version .exe (publiée dans les Releases GitHub, pas dans le code)
+build/
+dist/
+*.spec
