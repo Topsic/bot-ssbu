@@ -53,26 +53,45 @@ def _set_dpi_aware() -> None:
             pass
 
 
+CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
+
+
+def is_game_window(title: str, window_class: str) -> bool:
+    """La fenêtre du jeu, pas la console de Ryujinx (« Ryujinx Console 1.4.0 ») qui porte aussi son nom."""
+    return "console" not in title.lower() and window_class not in CONSOLE_CLASSES
+
+
+def pick_game_window(found: List[Tuple[int, str]]) -> int:
+    """Parmi les fenêtres Ryujinx : celle où un jeu tourne (son titre contient le nom du jeu)."""
+    for hwnd, title in found:
+        if " - " in title or "smash" in title.lower():
+            return hwnd
+    return found[0][0]
+
+
 def ryujinx_rect() -> Optional[Tuple[int, int, int, int]]:
     """Zone de l'image du jeu (fenêtre Ryujinx sans le cadre), en pixels écran."""
     if sys.platform != "win32":
         return None
     _set_dpi_aware()
     user32 = ctypes.windll.user32
-    found: List[int] = []
+    found: List[Tuple[int, str]] = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     def visit(hwnd, _):
         if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
             buf = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, buf, 256)
-            if buf.value.startswith("Ryujinx"):
-                found.append(hwnd)
+            cls = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            if buf.value.startswith("Ryujinx") and is_game_window(buf.value, cls.value):
+                found.append((hwnd, buf.value))
         return True
 
     user32.EnumWindows(visit, 0)
     if not found:
         return None
+    hwnd = pick_game_window(found)
 
     class RECT(ctypes.Structure):
         _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
@@ -81,8 +100,8 @@ def ryujinx_rect() -> Optional[Tuple[int, int, int, int]]:
         _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
     rc, pt = RECT(), POINT()
-    user32.GetClientRect(found[0], ctypes.byref(rc))
-    user32.ClientToScreen(found[0], ctypes.byref(pt))
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
     if rc.r < 100 or rc.b < 100:
         return None
     return pt.x, pt.y, pt.x + rc.r, pt.y + rc.b

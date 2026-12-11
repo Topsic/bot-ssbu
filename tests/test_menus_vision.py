@@ -108,3 +108,12 @@ def test_follows_the_hand_not_the_p2_token():
     pilot._sleep = lambda s: True
     assert pilot.navigate(k, "aleatoire", lambda: game.in_match, capture=game.capture, timeout=5)
     assert abs(game.picked[0] - game.tile[0]) < 0.03 and abs(game.picked[1] - game.tile[1]) < 0.04
+
+
+def test_never_looks_at_the_ryujinx_console():
+    from bot.screen import is_game_window, pick_game_window
+    assert not is_game_window("Ryujinx Console 1.4.0", "CASCADIA_HOSTING_WINDOW_CLASS")
+    assert not is_game_window("Ryujinx Console 1.4.0", "ConsoleWindowClass")
+    assert is_game_window("Ryujinx 1.4.0 - Super Smash Bros. Ultimate v13.0.3", "Avalonia-1234")
+    found = [(1, "Ryujinx 1.4.0"), (2, "Ryujinx 1.4.0 - Super Smash Bros. Ultimate v13.0.3")]
+    assert pick_game_window(found) == 2

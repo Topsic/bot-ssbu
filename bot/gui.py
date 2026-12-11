@@ -403,9 +403,50 @@ class App(ctk.CTk):
         ctk.CTkButton(row, text="Tester maintenant", height=32, fg_color=theme.PANEL_2, hover_color=theme.LINE,
                       command=self._test_menus).pack(side="right")
 
+        diag = ctk.CTkFrame(tab, fg_color="transparent")
+        diag.pack(fill="x", pady=(12, 0))
+        ctk.CTkButton(diag, text="Ce que le bot voit", height=32, fg_color=theme.PANEL_2, hover_color=theme.LINE,
+                      command=self._show_vision).pack(side="left")
+        ctk.CTkLabel(diag, text="  si quelque chose ne marche pas : ouvre l'image de ce qu'il voit, à m'envoyer",
+                     text_color=GREY, font=theme.body(12)).pack(side="left")
+
         self.menus_msg = ctk.CTkLabel(tab, text="", text_color=GREY, justify="left", anchor="w", wraplength=600)
         self.menus_msg.pack(fill="x", pady=(10, 0))
         self._menus_status()
+
+    def _show_vision(self) -> None:
+        """Capture ce que le bot voit de Ryujinx, avec ce qu'il y reconnaît dessiné dessus."""
+        from PIL import ImageDraw
+        from . import screen as vision
+        img = vision.capture()
+        if img is None:
+            self.menus_msg.configure(text="Il ne voit pas Ryujinx : la fenêtre du jeu est fermée, réduite ou "
+                                          "introuvable.", text_color=WARN_BTN)
+            return
+        k = self.menus
+        name, dist = k.classify(img)
+        hands = k.cursor_candidates(img)
+        out = img.copy()
+        d = ImageDraw.Draw(out)
+        w, h = out.size
+        for x, y in hands:
+            d.ellipse((x * w - 14, y * h - 14, x * w + 14, y * h + 14), outline=(255, 60, 60), width=4)
+        for label, (x, y) in k.tiles.items():
+            d.rectangle((x * w - 10, y * h - 10, x * w + 10, y * h + 10), outline=(60, 255, 120), width=3)
+            d.text((x * w + 12, y * h - 6), label, fill=(60, 255, 120))
+        d.line((0, int(h * vision.SEARCH_BOTTOM), w, int(h * vision.SEARCH_BOTTOM)), fill=(255, 200, 0), width=2)
+        path = user_dir() / "ce_que_voit_le_bot.png"
+        out.save(path)
+        try:
+            os.startfile(path)
+        except OSError:
+            pass
+        screen = {"resultats": "les résultats", "selection": "la sélection des persos"}.get(name or "", name)
+        seen = (f"Écran reconnu : {screen} (écart {dist:.0f}, limite {vision.SAME_SCREEN:.0f})" if name
+                else f"Écran PAS reconnu (le plus proche est à {dist:.0f}, limite {vision.SAME_SCREEN:.0f})")
+        cur = (f"{len(hands)} tache(s) de la couleur de sa main (cercles rouges)" if k.cursor_rgb
+               else "couleur de sa main pas encore marquée (étape 2)")
+        self.menus_msg.configure(text=f"{seen}\n{cur}\nImage : {path}", text_color=GREY)
 
     def _menus_can_pick(self) -> bool:
         k = self.menus
