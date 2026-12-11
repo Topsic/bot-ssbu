@@ -1,0 +1,16 @@
+[package]
+name = "ssbu_ai_telemetry"
+version = "1.0.0"
+edition = "2021"
+description = "Zero-dependency no_std ARM64 Switch Skyline plugin exporting 60 FPS RAM telemetry (SSBUAI_V) for Pymem"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+panic = "abort"
