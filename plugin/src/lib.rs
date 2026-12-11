@@ -458,20 +458,27 @@ unsafe extern "C" fn hook_get_command_flag_cat(boma: *mut c_void, category: i32)
     res
 }
 
-static mut INTANGIBLE_APPLIED: [bool; 2] = [false; 2];
+// Ice Climbers : Popo (celui qu'on contrôle) et Nana (qui le suit) sont deux combattants avec le MÊME
+// numéro de joueur. On n'exporte que Popo ; Nana ajoute seulement ses hitbox à celles de Popo.
+const FIGHTER_KIND_NANA: i32 = 76;
+static mut NANA_HITBOXES: [[RawHitbox; MAX_ACTIVE_HITBOXES]; 2] = [[RawHitbox::ZERO; MAX_ACTIVE_HITBOXES]; 2];
+
+// un drapeau par combattant (Popo et Nana séparément), sinon Nana resterait intouchable
+static mut INTANGIBLE_APPLIED: [bool; 4] = [false; 4];
 
 /// Mode Intangible : le bot Python écrit un bit par joueur dans `commands`.
 /// Réappliqué à chaque frame, car chaque changement d'état du perso remet sa hitbox de corps à la normale.
-unsafe fn apply_commands(boma: *mut c_void, slot: usize) {
+unsafe fn apply_commands(boma: *mut c_void, slot: usize, nana: bool) {
     let Some(set_whole) = API.hit_set_whole else { return };
     let commands = core::ptr::read_volatile(core::ptr::addr_of!(TELEMETRY_PACKET.commands));
     let want = (commands >> slot) & 1 == 1;
+    let flag = slot * 2 + nana as usize;
     if want {
         set_whole(boma, HIT_STATUS_XLU, 0);
-        INTANGIBLE_APPLIED[slot] = true;
-    } else if INTANGIBLE_APPLIED[slot] {
+        INTANGIBLE_APPLIED[flag] = true;
+    } else if INTANGIBLE_APPLIED[flag] {
         set_whole(boma, HIT_STATUS_NORMAL, 0);
-        INTANGIBLE_APPLIED[slot] = false;
+        INTANGIBLE_APPLIED[flag] = false;
     }
 }
 
@@ -481,7 +488,8 @@ unsafe fn export_fighter_state(boma: *mut c_void) {
     if slot >= 2 {
         return;
     }
-    apply_commands(boma, slot);
+    let is_nana = API.get_kind.map(|f| f(boma)).unwrap_or(0) == FIGHTER_KIND_NANA;
+    apply_commands(boma, slot, is_nana);
 
     let pos_x = API.pos_x.map(|f| f(boma)).unwrap_or(0.0);
     let pos_y = API.pos_y.map(|f| f(boma)).unwrap_or(0.0);
@@ -538,6 +546,26 @@ unsafe fn export_fighter_state(boma: *mut c_void) {
             }
         }
     }
+
+    if is_nana {
+        // Nana : on garde seulement ses coups, Popo les ajoutera aux siens (quel que soit l'ordre d'appel)
+        NANA_HITBOXES[slot] = hitboxes;
+        return;
+    }
+    let mut free = 0;
+    for nh in NANA_HITBOXES[slot].iter() {
+        if nh.active == 0 {
+            continue;
+        }
+        while free < MAX_ACTIVE_HITBOXES && hitboxes[free].active != 0 {
+            free += 1;
+        }
+        if free == MAX_ACTIVE_HITBOXES {
+            break;
+        }
+        hitboxes[free] = *nh;
+    }
+    NANA_HITBOXES[slot] = [RawHitbox::ZERO; MAX_ACTIVE_HITBOXES];   // Nana morte : plus rien à ajouter
 
     let f = &mut TELEMETRY_PACKET.fighters[slot];
     f.fighter_kind = f_kind;

@@ -11,6 +11,6 @@ crate-type = ["staticlib"]
 
 [profile.release]
 opt-level = 3
-lto = false
+lto = true      # sinon la bibliothèque de base de Rust, précompilée sans PIC, ne se lie pas
 codegen-units = 1
 panic = "abort"

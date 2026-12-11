@@ -69,6 +69,17 @@ def plugin_installed(data_dir: Path) -> bool:
             and (mod / "romfs" / "skyline" / "plugins" / "libssbu_ai_telemetry.nro").is_file())
 
 
+def plugin_up_to_date(data_dir: Path) -> Optional[bool]:
+    """Le plugin installé est-il celui livré avec cette version du bot ? None si on ne peut pas comparer."""
+    shipped = app_root() / "plugin" / "prebuilt" / "plugins" / "libssbu_ai_telemetry.nro"
+    installed = (data_dir / "mods" / "contents" / TITLE_ID / "skyline" / "romfs" / "skyline" / "plugins"
+                 / "libssbu_ai_telemetry.nro")
+    try:
+        return shipped.read_bytes() == installed.read_bytes()
+    except OSError:
+        return None
+
+
 def player_configured(data_dir: Path, player: int) -> Optional[bool]:
     """True si le joueur N utilise une manette dans Ryujinx, None si on ne peut pas savoir."""
     try:
@@ -91,9 +102,15 @@ def run_checks(gamepad_active: bool, data_dir_override: str = "", bot_player: Op
                         str(exe) if exe else "lance Ryujinx (et Smash) pour jouer"))
     data_dir = ryujinx_data_dir(data_dir_override)
     installed = plugin_installed(data_dir)
-    checks.append(Check("Plugin du bot installé", installed,
-                        str(data_dir) if installed else f"absent de {data_dir}",
-                        None if installed else "plugin"))
+    current = plugin_up_to_date(data_dir) if installed else None
+    if installed and current is False:
+        checks.append(Check("Plugin du bot installé", False,
+                            "ancienne version : clique sur Réparer pour le mettre à jour, puis relance Smash",
+                            "plugin"))
+    else:
+        checks.append(Check("Plugin du bot installé", installed,
+                            str(data_dir) if installed else f"absent de {data_dir}",
+                            None if installed else "plugin"))
     if bot_player:
         conf = player_configured(data_dir, bot_player)
         detail = {True: "une manette est assignée",
