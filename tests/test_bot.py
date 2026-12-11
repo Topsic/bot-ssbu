@@ -188,3 +188,169 @@ def test_brain_survives_random_states(level_key):
     for frame in range(3000):
         pad = brain.step(state(rand_fighter(), rand_fighter(), frame))
         assert -1.5 <= pad.lx <= 1.5 and -1.5 <= pad.ly <= 1.5
+
+
+# --- nouveautés : modes, apprentissage, DDA, stats, t-bag, maps, persos ------
+from bot.characters import NAMES, profile
+from bot.dda import DifficultyController
+from bot.difficulty import HUMAN, interpolate
+from bot.learner import OptionLearner
+from bot.rewards import recovery_potential, recovery_step_reward
+from bot.stage import StageModel
+from bot.stats import MatchStats
+
+
+def test_interpolate_spans_all_levels():
+    assert interpolate(0.0).reaction_min == LEVELS["debutant"].reaction_min
+    assert interpolate(1.0).reaction_min == 0 and interpolate(1.0).parry
+    mid = interpolate(0.5)
+    assert LEVELS["parfait"].defend_chance >= mid.defend_chance >= LEVELS["debutant"].defend_chance
+
+
+def test_human_like_mode_matches_spec():
+    assert (HUMAN.reaction_min, HUMAN.reaction_max) == (12, 18)
+    assert HUMAN.stick_noise > 0 and HUMAN.combo_quality < 1
+
+
+def test_dda_raises_level_when_player_dominates():
+    dda = DifficultyController(skill=0.5)
+    for _ in range(600):
+        dda.update(Fighter(stocks=1, percent=120), Fighter(stocks=3, percent=10))
+    assert dda.skill > 0.8
+    dda = DifficultyController(skill=0.5)
+    for _ in range(600):
+        dda.update(Fighter(stocks=3, percent=0), Fighter(stocks=1, percent=150))
+    assert dda.skill < 0.2
+
+
+def test_learner_prefers_the_option_that_works(tmp_path):
+    learner = OptionLearner()
+    rng = random.Random(0)
+    for _ in range(40):
+        for option, reward in (("bon", 2.0), ("mauvais", -2.0)):
+            learner._update("approche", option, reward)
+    picks = [learner.choose("approche", ["bon", "mauvais"], [1, 1], rng) for _ in range(200)]
+    assert picks.count("bon") > 180
+    learner.save(tmp_path / "a.json")
+    assert OptionLearner.load(tmp_path / "a.json").best("approche") == "bon"
+
+
+def test_recovery_reward_shaping():
+    stage = StageModel(edge=70)
+    far = Fighter(x=130, y=-40, grounded=False)
+    near = Fighter(x=80, y=-5, grounded=False)
+    assert recovery_potential(near, stage) > recovery_potential(far, stage)
+    assert recovery_step_reward(far, near, stage) > 0
+    grabbed = Fighter(x=72, y=-5, on_ledge=True, grounded=False)
+    assert recovery_step_reward(near, grabbed, stage) > 0.9
+    dead = Fighter(x=150, y=-150, grounded=False, stocks=2)
+    assert recovery_step_reward(Fighter(x=140, y=-100, grounded=False, stocks=3), dead, stage) < -2
+
+
+def test_teabag_after_taking_a_stock():
+    brain = Brain(PERFECT, seed=1, taunt=True)
+    brain.step(state(Fighter(x=0), Fighter(x=200, y=-200, stocks=3, grounded=False)))
+    pads = run_collect(brain, Fighter(x=0), Fighter(x=0, y=60, stocks=2, status=S.REBIRTH), 16)
+    assert brain.doing in ("t-bag",) or any(p.taunt for p in pads)
+    assert sum(1 for p in pads if p.ly < 0) >= 6
+
+    calm = Brain(PERFECT, seed=1, taunt=False)
+    calm.step(state(Fighter(x=0), Fighter(stocks=3)))
+    pads = run_collect(calm, Fighter(x=0), Fighter(x=0, y=60, stocks=2, status=S.REBIRTH), 16)
+    assert calm.doing != "t-bag"
+
+
+def test_every_fighter_has_a_name():
+    for kind in list(range(0, 76)) + list(range(81, 94)):
+        assert not profile(kind).name.startswith("Perso #"), kind
+    assert len(NAMES) >= 89
+
+
+def test_stage_learns_edges_and_platforms():
+    stage = StageModel()
+    for x in range(-80, 81, 2):
+        stage.observe(Fighter(x=float(x), y=0.0, grounded=True))
+    for x in range(-30, 31, 2):
+        stage.observe(Fighter(x=float(x), y=27.0, grounded=True))
+    assert stage.edge == 80
+    plats = stage.platforms()
+    assert len(plats) == 1 and plats[0][0] <= -28 and plats[0][1] >= 28 and plats[0][2] == 27
+
+
+def test_match_report_spots_habits():
+    stats = MatchStats()
+    you = Fighter(stocks=3)
+    for i in range(700):
+        status = S.CLIFF_ESCAPE if i % 50 == 0 else S.WAIT
+        stats.observe(state(Fighter(stocks=3), Fighter(stocks=3, status=status), i))
+    report = stats.report()
+    assert "roulade" in report and "Conseils" in report
+
+
+@pytest.mark.parametrize("drill", ["remontee", "bouclier", "punition"])
+@pytest.mark.parametrize("style", ["equilibre", "agressif", "defensif", "piegeur"])
+def test_drills_and_styles_run(drill, style):
+    brain = Brain(PERFECT, seed=2, style=style, drill=drill, learner=OptionLearner())
+    rng = random.Random(drill + style)
+    for i in range(400):
+        bot = Fighter(x=rng.uniform(-60, 60), grounded=True)
+        opp = Fighter(x=rng.uniform(-60, 60), percent=rng.uniform(0, 150),
+                      status=rng.choice([S.WAIT, S.ATTACK_S3, S.LANDING_ATTACK_AIR, S.GUARD]))
+        brain.step(state(bot, opp, i))
+
+
+# --- détection automatique du joueur du bot ---------------------------------
+class _FakePad:
+    active, message = True, "faux"
+
+    def __init__(self) -> None:
+        self.lx = 0.0
+
+    def send(self, pad) -> None:
+        self.lx = pad.lx
+
+    def release(self) -> None:
+        self.lx = 0.0
+
+
+class _FakeReader:
+    """Faux Ryujinx : c'est le joueur `controlled` (0 ou 1) qui obéit à la manette virtuelle."""
+
+    def __init__(self, pad: _FakePad, controlled: int, bot_index: int) -> None:
+        self.pad, self.controlled, self.bot_index = pad, controlled, bot_index
+        self.xs = [-30.0, 30.0]
+        self.frame = 0
+
+    def wait_next_frame(self, timeout: float = 0.1):
+        self.frame += 1
+        self.xs[self.controlled] += self.pad.lx * 1.5
+        me, other = self.xs[self.bot_index], self.xs[1 - self.bot_index]
+        return state(Fighter(x=me), Fighter(x=other), self.frame)
+
+
+@pytest.mark.parametrize("controlled", [0, 1])
+def test_runner_finds_which_player_is_the_bot(controlled, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    pad = _FakePad()
+    runner = BotRunner(Settings(slot="auto", learning=False), pad)
+    reader = _FakeReader(pad, controlled, runner.bot_index)
+    runner._detect_slot(reader)
+    assert runner._slot_known
+    assert runner.bot_index == controlled and reader.bot_index == controlled
+    assert runner.status.bot_player == controlled + 1
+
+
+def test_runner_waits_when_nobody_moves(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    pad = _FakePad()
+    runner = BotRunner(Settings(slot="auto", learning=False), pad)
+    reader = _FakeReader(pad, 0, runner.bot_index)
+    reader.pad = _FakePad()          # la manette n'est reliée à personne (menu, pause...)
+    runner._detect_slot(reader)
+    assert not runner._slot_known

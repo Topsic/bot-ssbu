@@ -1,0 +1,45 @@
+"""Réglages de l'utilisateur, sauvegardés entre deux lancements."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, fields
+from typing import Optional
+
+from .paths import SETTINGS_FILE, user_dir
+
+MODES = {
+    "god": "God Mode (parfait, 0 erreur)",
+    "humain": "Human-Like (réaliste)",
+    "coaching": "Coaching adaptatif (apprend + s'adapte)",
+    "niveau": "Niveau fixe",
+    "entrainement": "Entraînement ciblé",
+}
+
+
+@dataclass
+class Settings:
+    mode: str = "coaching"
+    level: str = "moyen"           # pour le mode "niveau"
+    style: str = "equilibre"
+    drill: Optional[str] = "remontee"
+    slot: str = "auto"             # "auto", "1" ou "2"
+    layout: str = "nintendo"
+    taunt: bool = True             # t-bag après avoir pris une vie
+    learning: bool = True          # apprentissage en direct (God Mode et Coaching)
+    overlay: bool = True
+    hotkeys: bool = True
+    ryujinx_dir: str = ""          # vide = détection automatique
+
+    @classmethod
+    def load(cls) -> "Settings":
+        try:
+            data = json.loads((user_dir() / SETTINGS_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def save(self) -> None:
+        (user_dir() / SETTINGS_FILE).write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False),
+                                                encoding="utf-8")
