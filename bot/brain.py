@@ -29,6 +29,9 @@ from typing import Callable, Deque, Dict, Optional, Tuple
 from . import actions as A
 from . import constants as S
 from .attackbook import AttackBook
+from . import hitcheck as hc
+DEFAULT_STARTUP = {m: r.startup + (3 if m in ("nair", "fair", "bair", "uair", "dair") else 0)
+                   for m, r in hc.DEFAULT.items()}
 from .actions import Action
 from .characters import CharacterProfile, profile
 from .difficulty import Difficulty
@@ -110,6 +113,8 @@ class Brain:
         self.rage = False                # furie : déclenchée quand l'adversaire le t-bag
         self.punish_tbag = getattr(self, "punish_tbag", True)
         self._squats: Deque[int] = deque(maxlen=8)
+        self.hits = hc.HitTracker()      # chaque coup lancé : touché ou raté ?
+        self.last_hit: Optional[Tuple[str, bool]] = None
         self._opp_was_squatting = False
         self._rage_end_stocks = 0
         self.stage = StageModel()
@@ -237,6 +242,9 @@ class Brain:
             self.learner.observe(self.tick, bot, real_opp, self.stage)
 
         self._watch_tbag(bot, real_opp)
+        result = self.hits.update(self.tick, real_opp, self.learner)
+        if result is not None:
+            self.last_hit = result
 
         # vie prise à l'adversaire -> moment de chambrer
         if self._last_opp_stocks is not None and real_opp.stocks < self._last_opp_stocks:
@@ -555,6 +563,8 @@ class Brain:
             return False
         dx = bot.x - opp.x
         dy = bot.y - opp.y
+        if opp.status == S.SPECIAL_HI and self.stage.offstage(opp, margin=4) and abs(dx) > 12:
+            return False        # il remonte de loin : pas de bouclier, la garde du rebord va le punir
         facing_bot = sign(dx) == opp.facing or opp.status == S.ATTACK_AIR or opp.status in S.SPECIALS
         reach = 34 if opp.status in S.SLOW_STARTUP or opp.status == S.ATTACK_DASH else 26
         known = self.attacks.poke_range(opp.kind)
@@ -734,64 +744,121 @@ class Brain:
             return self._start(A.fsmash(sign(dx), charge) if abs(opp.y - bot.y) < 6 else A.usmash(charge))
         return self._attack(bot, opp, punish=True)
 
+    # ------------------------------------------------------------ coups qui touchent
+    def _connects(self, bot: Fighter, opp: Fighter, move: str, d: float) -> bool:
+        direction = bot.facing if not bot.grounded else d     # au sol, il se retourne vers sa cible
+        return hc.will_connect(self.attacks, bot, opp, move, direction or d, self.stage.floor)
+
+    def _hit_rate(self, move: str, opp: Fighter) -> float:
+        """Taux de réussite appris de ce coup contre ce perso (0..1), 0.6 si jamais essayé."""
+        if self.learner is None:
+            return 0.6
+        q = self.learner.q.get(f"touche|k{opp.kind}", {}).get(move)
+        if q is None:
+            q = self.learner.q.get("touche", {}).get(move)
+        return 0.6 if q is None else (q + 1.0) / 2.0
+
+    def _move_action(self, move: str, d: float, bot: Fighter, run: int = 1, charge: int = 0) -> Action:
+        if move in ("nair", "fair", "bair", "uair", "dair"):
+            kind = "toward" if move in ("fair", "bair") else move
+            target = d if move != "bair" else -bot.facing
+            if move == "fair":
+                target = bot.facing
+            return (A.air_attack(kind, target, bot.facing) if not bot.grounded
+                    else A.aerial(kind, target, bot.facing, short=True, drift_dir=0.0))
+        return {
+            "jab": A.jab, "grab": A.grab, "utilt": A.utilt,
+            "ftilt": lambda: A.ftilt(d), "dtilt": lambda: A.dtilt(d),
+            "fsmash": lambda: A.fsmash(d, charge), "usmash": lambda: A.usmash(charge), "dsmash": lambda: A.dsmash(charge),
+            "dash_attack": lambda: A.dash_attack(d, run), "dash_grab": lambda: A.dash_grab(d, run),
+        }[move]()
+
+    def _tracked(self, move: str, opp: Fighter, build: Callable[[], Action]) -> Callable[[], Action]:
+        """Enveloppe une option : quand elle est choisie, on surveille si le coup touche."""
+        def make() -> Action:
+            self.hits.launched(move, self.tick, opp, DEFAULT_STARTUP.get(move, 8))
+            return build()
+        return make
+
+    def _launch(self, move: str, d: float, bot: Fighter, opp: Fighter, run: int = 1) -> Pad:
+        startup = hc.reach_of(self.attacks, bot.kind, move).startup + (run if move.startswith("dash") else 0)
+        self.hits.launched(move, self.tick, opp, startup)
+        return self._start(self._move_action(move, d, bot, run))
+
+    def _choose_hit(self, bot: Fighter, opp: Fighter, weights: Dict[str, float], d: float,
+                    context: Optional[str] = None) -> Optional[Pad]:
+        """Parmi les coups proposés, garde ceux qui VONT toucher, pondérés par leur taux de réussite."""
+        ok = {m: w * (0.3 + self._hit_rate(m, opp)) for m, w in weights.items()
+              if w > 0 and self._connects(bot, opp, m, d)}
+        if not ok:
+            return None
+        if context and self.learner is not None and self.drill is None:
+            def build(m: str) -> Action:
+                self.hits.launched(m, self.tick, opp, hc.reach_of(self.attacks, bot.kind, m).startup)
+                return self._move_action(m, d, bot)
+            options: Dict[str, Option] = {m: (w, (lambda m=m: build(m))) for m, w in ok.items()}
+            return self._pick(context, options, bot, opp)
+        if self.rng.random() < self.level.combo_quality:
+            move = max(ok, key=ok.get)
+        else:
+            move = self.rng.choices(list(ok), list(ok.values()))[0]
+        return self._launch(move, d, bot, opp)
+
     def _attack(self, bot: Fighter, opp: Fighter, punish: bool) -> Optional[Pad]:
-        """Choisit le meilleur coup pour toucher l'adversaire depuis la position actuelle."""
-        if opp.in_hitstun or opp.status in S.TUMBLE:
-            # combo : on vise la position de l'adversaire dans ~6 frames (le temps que le coup sorte)
-            ahead = 6.0
-            opp = replace(opp, x=opp.x + opp.vx * ahead, y=max(self.stage.floor, opp.y + opp.vy * ahead))
+        """Choisit un coup qui va VRAIMENT toucher (position prévue de l'adversaire à la sortie du coup)."""
         dx = opp.x - bot.x
         adx = abs(dx)
         dy = opp.y - bot.y
-        d = sign(dx)
+        d = sign(dx) or bot.facing or 1.0
         kill = opp.percent >= self._kill_percent(opp)
-        # à portée d'un coup au sol seulement s'il est à NOTRE hauteur (pas sur une plateforme au-dessus)
-        opp_low = abs(opp.y - bot.y) < 7 and (opp.grounded or opp.y - self.stage.ground_below(opp.x, opp.y) < 8)
-        best = self.rng.random() < self.level.combo_quality   # sinon : une option correcte mais pas la meilleure
+        down = opp.status in S.KNOCKED_DOWN
+        combo = opp.in_hitstun or opp.status in S.TUMBLE or opp.status in S.CAPTURED
 
         if not bot.grounded:
-            if adx < 25 and -10 < dy < 25:
-                kind = "uair" if dy > 12 and adx < 12 else ("dair" if dy < -8 else "toward")
-                if not best:
-                    kind = "nair"
-                return self._start(A.air_attack(kind, d, bot.facing))
-            return Pad(lx=d)
+            w = {"nair": 2.0, "fair": 2.5 if d * bot.facing > 0 else 0.0, "bair": 3.0 if d * bot.facing < 0 else 0.0,
+                 "uair": 2.5 if dy > 6 else 0.5, "dair": (3.0 if kill else 1.5) if dy < -4 else 0.0}
+            pad = self._choose_hit(bot, opp, w, d)
+            if pad is not None:
+                return pad
+            return Pad(lx=d)                  # pas encore à portée : on dérive vers lui
 
-        if opp_low:
-            if adx < 13 and punish and self.learner is not None and self.drill is None:
-                down = opp.status in S.KNOCKED_DOWN
-                options: Dict[str, Option] = {
-                    "smash": (3.0 if kill else 0.8, lambda: A.usmash() if dy > 4 else A.fsmash(d)),
-                    "chope": (0.0 if down else 2.0, A.grab),
-                    "tilt": (1.2, lambda: A.ftilt(d)),
-                    "jab": (0.8, A.jab),
-                    "dtilt": (2.0 if down else 0.5, lambda: A.dtilt(d)),
-                }
-                return self._pick("punition_tue" if kill else "punition", options, bot, opp)
-            if adx < 13:
-                if kill and best:
-                    return self._start(A.usmash() if dy > 4 else A.fsmash(d))
-                if opp.status in S.KNOCKED_DOWN:
-                    return self._start(A.dtilt(d))
-                if opp.status in S.CAPTURED or opp.status in S.HIT:
-                    return self._start(A.ftilt(d))
-                if self.drill == "bouclier":
-                    return self._start(self.rng.choice([A.jab(), A.ftilt(d)]))
-                return self._start(A.grab() if best else A.jab())
-            if adx < 45:
-                run = int(max(1, min(14, (adx - 10) / RUN_SPEED)))
-                if self.stage.near_edge(bot.x + d * run * RUN_SPEED, 4):
-                    return self._start(A.walk(d, 4))
-                if kill or opp.status in S.KNOCKED_DOWN or not best or self.drill == "bouclier":
-                    return self._start(A.dash_attack(d, run))
-                return self._start(A.dash_grab(d, run))
-            return self._start(A.dash(d, 6))
+        # au sol : coups depuis la position actuelle
+        if kill:
+            w = {"fsmash": 3.0, "usmash": 2.5, "dsmash": 2.0, "ftilt": 0.8, "grab": 1.0}
+        elif down:
+            w = {"dtilt": 3.0, "dsmash": 2.0, "ftilt": 1.5, "jab": 1.0}
+        elif combo:
+            w = {"utilt": 2.5, "ftilt": 2.0, "dtilt": 1.5, "jab": 1.0, "usmash": 1.0}
+        else:
+            best = self.rng.random() < self.level.combo_quality
+            w = {"grab": 3.0 if best else 1.5, "jab": 1.5, "ftilt": 2.0, "dtilt": 1.5, "utilt": 1.0}
+        if self.drill == "bouclier":
+            w["grab"] = 0.0
+        if opp.status in S.CAPTURED:
+            w["grab"] = 0.0
+        context = ("punition_tue" if kill else "punition") if punish else None
+        pad = self._choose_hit(bot, opp, w, d, context)
+        if pad is not None:
+            return pad
+        # depuis le sol, un aérien en saut court s'il est juste au-dessus
+        if 4 < dy < 30 and adx < 22:
+            pad = self._choose_hit(bot, opp, {"uair": 2.0, "nair": 1.5}, d)
+            if pad is not None:
+                return pad
+            return self._start(A.aerial("uair", d, bot.facing, short=dy < 18, drift_dir=d * 0.4))
 
-        # adversaire en l'air (ou sur une plateforme)
-        if adx < 14 and 8 < dy < 30:
-            if kill and dy < 18 and best:
-                return self._start(A.usmash())
-            return self._start(A.aerial("uair", d, bot.facing, short=dy < 20, drift_dir=d * 0.4))
+        # rien ne touche d'ici : on se rapproche pour que le coup touche à l'arrivée
+        opp_low = abs(dy) < 7
+        if opp_low and adx < 50:
+            move = "dash_attack" if (kill or down or self.drill == "bouclier"
+                                     or self.rng.random() > self.level.combo_quality) else "dash_grab"
+            gap = hc.best_spacing(self.attacks, bot.kind, move)
+            run = int(max(1, min(14, (adx - gap) / RUN_SPEED)))
+            if self.stage.near_edge(bot.x + d * run * RUN_SPEED, 4):
+                return self._start(A.walk(d, 4))
+            if adx - gap < 6:
+                return self._start(A.walk(d, 3))     # presque à portée : on ajuste en marchant
+            return self._launch(move, d, bot, opp, run)
         if adx < 30 and -5 < dy < 35:
             return self._start(A.aerial("toward", d, bot.facing, short=dy < 18, drift_dir=d))
         if punish:
@@ -968,14 +1035,20 @@ class Brain:
             return self._start(A.dash(sign(target - bot.x), 10))
 
         shields_a_lot = self.profile.shield_rate() > 0.5 and lv.reads_habits
-        if opp.shielding and adx < 16 and self.drill != "bouclier":
-            return self._start(A.grab())
+        if opp.shielding and self.drill != "bouclier" and self._connects(bot, opp, "grab", d):
+            return self._launch("grab", d, bot, opp)
 
         if adx > 24:
             run = int(max(1, min(12, (adx - 10) / RUN_SPEED)))
             back_ok = not self.stage.near_edge(bot.x - d * 20, 0)
+            # l'aérien d'approche ne vaut que s'il arrive sur lui (saut + dérive ~12 unités avant la hitbox)
+            lunge = replace(bot, x=bot.x + d * 12)
+            aerial_hits = self._connects(lunge, opp, "fair", d)
             options: Dict[str, Option] = {
-                "aerial": (3 * aggr, lambda: A.aerial("toward", d, bot.facing, short=True, drift_dir=d)),
+                "aerial": (3 * aggr if aerial_hits else 0.3 * aggr,
+                           self._tracked("fair", opp, lambda: A.aerial("toward", d, bot.facing, short=True,
+                                                                        drift_dir=d)) if aerial_hits
+                           else (lambda: A.aerial("toward", d, bot.facing, short=True, drift_dir=d))),
                 "dash_grab": (0 if self.drill == "bouclier" else 2 * aggr + (3 if shields_a_lot else 0),
                               lambda: A.dash_grab(d, run)),
                 "wait": (2 * (1 - aggr), lambda: A.idle(6)),
@@ -994,16 +1067,25 @@ class Brain:
         pad = self._attack(bot, opp, punish=False) if opp.status in BUSY_STATES else None
         if pad is not None:
             return pad
-        options = {
-            "jab": (2.0, A.jab),
-            "ftilt": (2.0, lambda: A.ftilt(d)),
-            "dtilt": (1.5, lambda: A.dtilt(d)),
-            "grab": (0 if self.drill == "bouclier" else (3.0 if shields_a_lot else 1.5), A.grab),
-            "nair": (2.0, lambda: A.aerial("nair", d, bot.facing, short=True, drift_dir=-d * 0.5)),
-            "double_nair": (2.5, lambda: A.double_nair(d * 0.4)),
-            "ff_dair": (1.5, lambda: A.ff_dair(d)),
-            "jc_usmash": (1.5, lambda: A.jc_usmash(d, 1)),
+        # chaque option n'est gardée que si le coup qu'elle lance VA toucher (sinon c'est un coup dans le vide
+        # qui se fait punir) ; son poids suit aussi son taux de réussite appris contre toi
+        candidates = {
+            "jab": ("jab", 2.0, A.jab),
+            "ftilt": ("ftilt", 2.0, lambda: A.ftilt(d)),
+            "dtilt": ("dtilt", 1.5, lambda: A.dtilt(d)),
+            "grab": ("grab", 0 if self.drill == "bouclier" else (3.0 if shields_a_lot else 1.5), A.grab),
+            "nair": ("nair", 2.0, lambda: A.aerial("nair", d, bot.facing, short=True, drift_dir=-d * 0.5)),
+            "double_nair": ("nair", 2.5, lambda: A.double_nair(d * 0.4)),
+            "ff_dair": ("dair", 1.5, lambda: A.ff_dair(d)),
+            "jc_usmash": ("usmash", 1.5, lambda: A.jc_usmash(d, 1)),
         }
+        options = {name: (w * (0.3 + self._hit_rate(move, opp)), self._tracked(move, opp, build))
+                   for name, (move, w, build) in candidates.items()
+                   if w > 0 and self._connects(bot, opp, move, d)}
+        if not options:
+            # trop loin pour toucher : on avance jusqu'au bout de la portée, sans frapper dans le vide
+            self.doing = "se met à portée"
+            return self._start(A.walk(d, 3))
         return self._pick("proche", options, bot, opp)
 
     def _drill_punish(self, bot: Fighter, opp: Fighter) -> Pad:

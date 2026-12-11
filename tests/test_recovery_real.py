@@ -22,6 +22,7 @@ def learn_stage(brain, left, right, floor, frames=40):
     for i in range(frames):
         x = left + (right - left) * i / (frames - 1)
         brain.step(st(Fighter(x=x, y=floor), Fighter(x=(left + right) / 2, y=floor), i))
+    brain.action = None          # le scénario commence avec un bot libre
 
 
 @pytest.mark.parametrize("status", [S.DAMAGE_FLY, S.DAMAGE_FLY_ROLL, S.DAMAGE_FALL])

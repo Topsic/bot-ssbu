@@ -31,6 +31,7 @@ CONTEXTS = {
     "projection": "Projection", "projection_tue": "Projection pour tuer", "punition": "Punition",
     "punition_tue": "Punition pour tuer", "rebord_adv": "Piège quand tu es au rebord",
     "rebord_bot": "Sortie du rebord", "remontee": "Remontée",
+    "touche": "Coups qui te touchent vraiment",
 }
 
 OPTIONS = {
@@ -41,6 +42,8 @@ OPTIONS = {
     "vers_le_bord": "vers le bord", "arriere": "en arrière", "haut": "en haut", "bas": "en bas", "smash": "smash",
     "tilt": "tilt", "bouclier": "bouclier", "esquive": "esquive", "roulade": "roulade", "saut": "saut",
     "pres": "près du rebord", "loin": "loin du rebord",
+    "utilt": "tilt haut", "fsmash": "smash avant", "usmash": "smash haut", "dsmash": "smash bas",
+    "dash_attack": "attaque en course", "fair": "fair", "bair": "bair", "uair": "uair", "dair": "dair",
 }
 
 
