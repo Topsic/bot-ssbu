@@ -148,3 +148,52 @@ def test_jumps_over_a_block_wall():
                     materials={"bois": 5, "pierre": 0, "terre": 0, "fer": 0, "or": 0, "redstone": 0, "diamant": 0})
     pads = [b.step(st(Fighter(x=-10), steve, 400 + i)) for i in range(3)]
     assert pads[0].jump and pads[0].lx > 0, b.doing
+
+
+# --- remontée de Steve ------------------------------------------------------------------------
+def test_steve_never_uses_minecart_to_recover():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    for i in range(40):
+        p = b.step(st(Fighter(x=130, y=-5, vy=-0.5, grounded=False, kind=STEVE, jumps_left=0, up_b_available=False,
+                          materials={"bois": 0, "pierre": 0, "terre": 0, "fer": 5, "or": 0, "redstone": 0,
+                                     "diamant": 0}), Fighter(x=0), 100 + i))
+        assert not (p.b and abs(p.lx) > 0.5 and abs(p.ly) < 0.3), b.doing
+
+
+def test_jumps_out_of_minecart_offstage():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    pads = [b.step(st(Fighter(x=100, y=-20, grounded=False, kind=STEVE, status=0x208), Fighter(x=0), 100 + i))
+            for i in range(3)]
+    assert any(p.jump for p in pads) and all(p.lx < 0 for p in pads)
+
+
+def test_elytra_flies_toward_the_ledge_without_other_inputs():
+    b = Brain(PERFECT, seed=1)
+    known_stage(b)
+    pads = [b.step(st(Fighter(x=110, y=-30, grounded=False, kind=STEVE, status=0x20C, jumps_left=1),
+                      Fighter(x=0), 100 + i)) for i in range(10)]
+    assert all(p.lx < 0 and not p.b and not p.jump and not p.shield for p in pads)
+    assert all(p.ly > 0 for p in pads)                      # sous le rebord : il remonte
+
+
+def test_after_elytra_no_more_up_b():
+    data = build_packet(1, ({"fighter_kind": STEVE, "status_kind": 0x20F, "up_b_available": 1}, {}))
+    s = parse_packet(data, 0)
+    assert not s.bot.up_b_available and s.bot.helpless
+    other = parse_packet(build_packet(1, ({"fighter_kind": 1, "status_kind": 0x20F, "up_b_available": 1}, {})), 0)
+    assert other.bot.up_b_available                        # même numéro chez un autre perso : rien
+
+
+def test_block_below_stage_before_ledges_seen_keeps_the_map():
+    m = StageModel()
+    m.steve_present = True
+    for x in range(-60, 61, 10):
+        m.observe(Fighter(x=x, y=0))
+    left, right = m.left, m.right
+    m.observe(Fighter(x=90, y=-25))                         # Steve sur un bloc, rebords jamais vus
+    m.observe(Fighter(x=95, y=10))                          # un bloc plus haut, hors de la scène
+    assert m.floor == 0 and (m.left, m.right) == (left, right)
+    m.observe(Fighter(x=70, y=0))                           # au niveau du sol : la scène s'élargit
+    assert m.right == 70

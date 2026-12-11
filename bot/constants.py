@@ -112,6 +112,12 @@ SPECIAL_S = 0x1DD
 SPECIAL_HI = 0x1DE
 SPECIAL_LW = 0x1DF
 
+# Steve (statuts propres à lui : un autre perso peut avoir les mêmes numéros pour autre chose)
+PICKEL_KIND = 88
+PICKEL_UP_B = frozenset({0x20A, 0x20B, 0x20C})     # élytres : décollage, attente, vol plané
+PICKEL_UP_B_FALL = frozenset({0x20E, 0x20F})       # chute après les élytres (plus de haut+B)
+PICKEL_CART = frozenset({0x207, 0x208})            # dans le wagonnet
+
 # --- Groupes utiles au cerveau ----------------------------------------------
 SHIELD_STATES = frozenset({GUARD_ON, GUARD, GUARD_DAMAGE})
 

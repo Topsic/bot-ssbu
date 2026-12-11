@@ -235,6 +235,7 @@ class Brain:
         self.history.append(real_opp)
         self.stage.set_blocks(bot.blocks + real_opp.blocks,
                               known=bot.materials is not None or real_opp.materials is not None)
+        self.stage.steve_present = S.PICKEL_KIND in (bot.kind, real_opp.kind)
         self.stage.observe(bot)
         self.stage.observe(real_opp)
         self.attacks.observe(real_opp)      # apprend les attaques de l'adversaire...
@@ -522,6 +523,15 @@ class Brain:
         dist = math.hypot(dx, below)
         clumsy = not self._roll("recovery", lv.recovery_skill, self.tick // 180)
 
+        steve = self._is_steve(bot)
+        if steve and bot.status in S.PICKEL_CART:
+            # dans le wagonnet hors de la scène : il tombe, on saute dehors tout de suite
+            self.doing = "saute du wagonnet"
+            return Pad(lx=toward, jump=self.tick % 2 == 0)
+        if steve and bot.status in S.PICKEL_UP_B:
+            # élytres : on vole vers le rebord, en piquant si on est au-dessus, en remontant sinon
+            self.doing = f"remontée en élytres ({self._recovery_plan})"
+            return Pad(lx=toward, ly=max(-0.7, min(0.7, below / 25.0)))
         if bot.helpless or bot.status == S.SPECIAL_HI:
             self.doing = f"remontée ({self._recovery_plan})"
             return Pad(lx=toward)

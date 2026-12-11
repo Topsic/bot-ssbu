@@ -200,7 +200,7 @@ def _fighter(raw: RawFighter, pickel: Optional[RawPickel] = None) -> Fighter:
         Hitbox(h.damage, h.angle, h.radius, h.x1, h.y1, h.x2, h.y2)
         for h in raw.hitboxes if h.active
     ]
-    return Fighter(
+    f = Fighter(
         x=raw.pos_x, y=raw.pos_y, vx=raw.vel_x, vy=raw.vel_y,
         facing=1.0 if raw.facing >= 0 else -1.0,
         percent=raw.percent, shield_hp=raw.shield_hp, stocks=raw.stocks,
@@ -217,7 +217,17 @@ def _fighter(raw: RawFighter, pickel: Optional[RawPickel] = None) -> Fighter:
         kind=int(raw.fighter_kind), hitboxes=hitboxes,
         materials=_materials(pickel), blocks=_blocks(pickel),
     )
+    _steve_status(f)
+    return f
 
+
+def _steve_status(f: Fighter) -> None:
+    """Steve a ses propres statuts de haut+B : le plugin ne voit pas qu'il a déjà utilisé ses élytres."""
+    if f.kind != S.PICKEL_KIND:
+        return
+    if f.status in S.PICKEL_UP_B_FALL:
+        f.up_b_available = False
+        f.helpless = f.helpless or f.status == 0x20F
 
 def _materials(pickel: Optional[RawPickel]) -> Optional[Dict[str, int]]:
     if pickel is None or pickel.materials[0] == 0xFF:

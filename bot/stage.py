@@ -34,6 +34,7 @@ class StageModel:
         self._real_blocks: List[Tuple[float, float]] = []        # blocs lus par le plugin (x, y)
         self._real_known = False                                 # le plugin lit les blocs (un Steve est là)
         self.block_top = 0.0     # hauteur du dessus d'un bloc par rapport à sa position (apprise)
+        self.steve_present = False   # un Steve joue : un sol inattendu est sans doute un de ses blocs
         self._tick = 0
 
     # -- géométrie déduite -------------------------------------------------
@@ -100,6 +101,13 @@ class StageModel:
     def _is_block(self, f: Fighter) -> bool:
         if not self.floor_seen:
             return False
+        if self.steve_present:
+            # Avec Steve, même sans avoir vu les rebords : plus bas que le sol, ou hors de la scène
+            # connue à une autre hauteur que le sol, c'est un bloc (la scène principale est plate).
+            if f.y < self.floor - 2:
+                return True
+            if not self.over_stage(f.x, 2) and abs(f.y - self.floor) > 1.5:
+                return True
         outside = ((f.x < self.left - 2 and self.ledge_seen[-1]) or (f.x > self.right + 2 and self.ledge_seen[1]))
         under = f.y < self.floor - 3 and self.ledge_seen[-1] and self.ledge_seen[1]
         return outside or under
