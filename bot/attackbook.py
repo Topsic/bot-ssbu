@@ -74,6 +74,26 @@ class AttackBook:
     def get(self, kind: int, status: int) -> Optional[AttackInfo]:
         return self.attacks.get(_key(kind, status))
 
+    def reach(self, kind: int, status: int) -> Optional[float]:
+        """Portée réelle d'un coup (épée comprise : c'est la hitbox, pas le corps, qui compte)."""
+        info = self.get(kind, status)
+        return info.front if info is not None else None
+
+    def poke_range(self, kind: int, max_startup: int = 14) -> Optional[float]:
+        """Jusqu'où ce perso peut frapper vite au sol : la zone où il ne faut pas rester.
+
+        C'est ce qui rend le disjoint dangereux : Marth, Cloud, Byleth touchent bien plus loin
+        que leur corps. On ne compte que les coups assez rapides pour punir quelqu'un qui marche."""
+        prefix = f"{kind}:"
+        quick = (S.ATTACK, S.ATTACK_S3, S.ATTACK_LW3, S.ATTACK_HI3, S.ATTACK_DASH, S.ATTACK_S4)
+        best = None
+        for key, info in self.attacks.items():
+            if not key.startswith(prefix) or int(key.split(":")[1]) not in quick:
+                continue
+            if info.startup <= max_startup and info.seen >= 2 and info.down < 12:
+                best = info.front if best is None else max(best, info.front)
+        return best
+
     def threat(self, bot: Fighter, opp: Fighter, margin: float = 5.0) -> Optional[int]:
         """Frames avant que l'attaque en cours de l'adversaire touche le bot (None = pas de danger)."""
         info = self.get(opp.kind, opp.status)

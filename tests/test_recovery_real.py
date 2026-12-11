@@ -390,3 +390,42 @@ def test_two_frame_is_launched_before_the_ledge_grab():
     # frame d'accroche prévue : quand il entre dans la zone du rebord
     grab = next(t for t in range(40) if abs((95 - 0.9 * t) - 73) < 7 and -22 < (-40 + 1.4 * t) < 4)
     assert 3 <= grab - launched_at <= 8, (grab, launched_at)
+
+
+# --- réapparition invincible ------------------------------------------------------
+def test_drops_off_the_respawn_platform_right_away():
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    pads = [brain.step(st(Fighter(x=0, y=40, status=S.REBIRTH, grounded=True, invincible=True),
+                          Fighter(x=30), 100 + i)) for i in range(12)]
+    assert any(p.ly < -0.5 for p in pads), brain.doing
+    assert any(p.ly == 0 for p in pads)          # relâché entre deux appuis, sinon le jeu l'ignore
+
+
+def test_invincible_bot_attacks_instead_of_shielding():
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    for i in range(10):
+        pad = brain.step(st(Fighter(x=0, invincible=True),
+                            Fighter(x=40, status=S.ATTACK_S4_HOLD), 100 + i))
+        assert not pad.shield, brain.doing
+
+
+# --- disjoint ------------------------------------------------------------------------
+def _sword_book():
+    from bot.attackbook import AttackBook, AttackInfo
+    book = AttackBook()
+    book.attacks["19:%d" % S.ATTACK_S3] = AttackInfo(7, 30, 2, 15, 0, 10, 5)   # ftilt à épée : 30 de portée
+    return book
+
+
+def test_poke_range_sees_the_sword():
+    assert _sword_book().poke_range(19) == pytest.approx(30)
+    assert _sword_book().poke_range(2) is None
+
+
+def test_stays_out_of_sword_range():
+    brain = Brain(PERFECT, seed=2, attacks=_sword_book())
+    learn_stage(brain, -70, 70, 0)
+    pads = [brain.step(st(Fighter(x=0, kind=2), Fighter(x=26, kind=19), 100 + i)) for i in range(3)]
+    assert all(p.lx <= 0 for p in pads) and any(p.lx < 0 or p.shield for p in pads), (brain.doing, pads)

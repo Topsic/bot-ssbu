@@ -231,6 +231,17 @@ class Brain:
             self._celebrate_until = self.tick + 150
         self._last_opp_stocks = real_opp.stocks
 
+        if state.in_match and bot.status == S.REBIRTH:
+            # plateforme de réapparition : il est invincible, chaque frame passée dessus est perdue.
+            # On descend tout de suite vers l'adversaire (stick bas, relâché, puis on recommence :
+            # le jeu ignore l'entrée pendant la descente de la plateforme, donc on insiste).
+            self.action = None
+            self.doing = "descend de la plateforme (invincible)"
+            self._rebirth_tick = getattr(self, "_rebirth_tick", 0) + 1
+            if self._rebirth_tick % 6 < 3:
+                return Pad(lx=sign(opp.x - bot.x) * 0.4, ly=-1.0)
+            return NEUTRAL
+        self._rebirth_tick = 0
         if not state.in_match or bot.status in S.NOT_IN_PLAY:
             self.action = None
             self.doing = "hors combat"
@@ -273,7 +284,7 @@ class Brain:
         if self.action and not self.action.done and not self.action.interruptible:
             committed = (self.action.index < 2 or bot.on_ledge or self.stage.offstage(bot)
                          or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1))
-            if not committed and not self.intangible:
+            if not committed and not self.intangible and not bot.invincible:
                 pad = self._defend(bot, opp)
                 if pad is not None:
                     return pad
@@ -301,7 +312,7 @@ class Brain:
             return self._teabag()
 
         # 5. défense (inutile quand il est intangible : il fonce)
-        if self.drill != "punition" and not self.intangible:
+        if self.drill != "punition" and not self.intangible and not bot.invincible:
             pad = self._defend(bot, opp)
             if pad is not None:
                 return pad
@@ -836,6 +847,38 @@ class Brain:
             self.doing = "attend la fin de son invincibilité"
             return self._start(A.dash(-d, 3) if adx < 18 and not self.stage.near_edge(bot.x - d * 15, 0)
                                else A.idle(3))
+
+        # le bot est invincible (réapparition, mode Intouchable) : aucun risque, on fonce
+        if (bot.invincible or self.intangible) and not self._opp_untouchable(opp):
+            if not bot.grounded and dy < -4 and adx < 30:
+                self.doing = "fonce sur toi (invincible)"
+                return self._start(A.ff_dair(d))
+            if adx > 22:
+                self.doing = "fonce sur toi (invincible)"
+                return self._start(A.dash_grab(d, int(max(1, min(12, (adx - 10) / RUN_SPEED))))
+                                   if opp.grounded and abs(dy) < 7
+                                   else A.aerial("toward", d, bot.facing, short=dy < 18, drift_dir=d))
+            pad = self._attack(bot, opp, punish=True)
+            if pad is not None:
+                return pad
+
+        # disjoint : l'adversaire a une épée / un coup long. Rester dans sa portée en marchant, c'est
+        # se faire toucher. On reste juste à l'extérieur et on punit quand il frappe dans le vide.
+        reach = self.attacks.poke_range(opp.kind) if opp.grounded and bot.grounded else None
+        if reach is not None and abs(dy) < 8:
+            own = self.attacks.reach(bot.kind, S.ATTACK_S3) or 0.0
+            whiffed = (opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox
+                       and opp.frames_left_in_move > adx / RUN_SPEED + 3)
+            if whiffed and adx < reach + 30:
+                self.doing = "punit le coup dans le vide"
+                return self._start(A.dash_grab(d, int(max(1, (adx - 10) / RUN_SPEED))))
+            danger = reach + 4 > adx > max(own, 14) and opp.status not in S.ATTACKS
+            if danger and not self.stage.near_edge(bot.x - d * 15, 0):
+                self.doing = "hors de portée de son épée"
+                return self._start(A.dash(-d, 3) if self.rng.random() < 0.7 else A.shield(6))
+            if own > reach - 2 and own - 2 < adx < own + 3:
+                self.doing = "touche à distance (portée)"
+                return self._start(A.ftilt(d))
 
         # l'adversaire est sur une plateforme au-dessus : on le suit ou on le frappe par en dessous
         if opp.grounded and dy > 8 and self.stage.on_platform(opp) and bot.grounded:
