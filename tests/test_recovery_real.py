@@ -6,7 +6,7 @@ import pytest
 
 from bot import constants as S
 from bot.brain import Brain
-from bot.difficulty import get_level
+from bot.difficulty import LEVELS, get_level
 from bot.stage import StageModel
 from bot.telemetry import Fighter, GameState
 
@@ -22,6 +22,7 @@ def learn_stage(brain, left, right, floor, frames=40):
     for i in range(frames):
         x = left + (right - left) * i / (frames - 1)
         brain.step(st(Fighter(x=x, y=floor), Fighter(x=(left + right) / 2, y=floor), i))
+    brain.action = None          # le scénario commence avec un bot libre
 
 
 @pytest.mark.parametrize("status", [S.DAMAGE_FLY, S.DAMAGE_FLY_ROLL, S.DAMAGE_FALL])
@@ -161,3 +162,336 @@ def test_fou_style_uses_flashy_moves():
     for i in range(1500):
         calm.step(st(Fighter(x=rng.uniform(-40, 40)), Fighter(x=rng.uniform(-60, 60)), 200 + i))
         assert not (calm.action and calm.action.name in flashy - {"nargue"})
+
+
+# --- invincibilité et étourdissements ----------------------------------------
+@pytest.mark.parametrize("status", [S.BURY, S.ICE, S.DAMAGE_SLEEP, S.DAMAGE_SONG, S.FURAFURA])
+def test_charged_smash_on_long_stun(status):
+    brain = Brain(PERFECT, seed=2)
+    learn_stage(brain, -70, 70, 0)
+    names = []
+    for i in range(30):
+        brain.step(st(Fighter(x=0), Fighter(x=9, status=status, percent=80), 200 + i))
+        if brain.action:
+            names.append(brain.action.name)
+    assert any("chargé" in n for n in names), names
+
+
+def test_does_not_attack_an_invincible_opponent():
+    brain = Brain(PERFECT, seed=2)
+    learn_stage(brain, -70, 70, 0)
+    for i in range(40):
+        pad = brain.step(st(Fighter(x=0), Fighter(x=8, status=S.WAIT, invincible=True), 200 + i))
+        assert not (pad.a or pad.grab or pad.cx or pad.cy), brain.doing
+
+
+@pytest.mark.parametrize("status", [S.BURY, S.SWALLOWED, S.CATCHED_GANON, S.DAMAGE_SLEEP, S.ICE])
+def test_bot_mashes_out_of_every_stun(status):
+    brain = Brain(PERFECT, seed=2)
+    pads = [brain.step(st(Fighter(x=0, status=status), Fighter(x=10), i)) for i in range(6)]
+    assert sum(1 for p in pads if p.a or p.b or p.jump or abs(p.lx) > 0.5) >= 3
+
+
+@pytest.mark.parametrize("kind", [7, 52, 41])        # Fox, Little Mac, Sonic
+def test_far_horizontal_recovery_uses_side_b(kind):
+    brain = Brain(PERFECT, seed=4)
+    learn_stage(brain, -70, 70, 0)
+    names = []
+    for i in range(60):
+        bot = Fighter(x=150 - i * 0.8, y=5, vy=-0.3, grounded=False, kind=kind, jumps_left=0,
+                      up_b_available=True, status=S.FALL)
+        brain.step(st(bot, Fighter(x=0), 300 + i))
+        if brain.action:
+            names.append(brain.action.name)
+    assert "remontée (spécial côté)" in names
+
+
+def test_angled_up_b_points_at_the_ledge():
+    from bot import actions as A
+    flat = A.up_b(1.0, 0.9).frames[0]
+    steep = A.up_b(1.0, 0.1).frames[0]
+    assert flat.lx > steep.lx and flat.b and steep.b
+
+
+def test_no_stick_drift_on_unused_axis():
+    brain = Brain(get_level("humain"), seed=9)
+    for _ in range(2000):
+        pad = brain._noise(A_pad(ly=-1.0))
+        assert pad.lx == 0.0
+        pad = brain._noise(A_pad(lx=1.0))
+        assert pad.ly == 0.0 and pad.lx > 0
+        assert brain._noise(A_pad()).lx == 0.0
+
+
+def A_pad(**kw):
+    from bot.gamepad import Pad
+    return Pad(**kw)
+
+
+# --- mémoire des attaques -----------------------------------------------------
+def _fsmash_frames(x=10.0, facing=-1.0, kind=2):
+    """Smash avant de Link vers la gauche : démarrage 12 frames, hitbox jusqu'à 22 devant lui."""
+    from bot.telemetry import Hitbox
+    out = []
+    for f in range(1, 25):
+        hbs = []
+        if 12 <= f <= 15:
+            hbs = [Hitbox(damage=17, angle=361, radius=5, x1=x + facing * 6, y1=8, x2=x + facing * 17, y2=8)]
+        out.append(Fighter(x=x, facing=facing, kind=kind, status=S.ATTACK_S4, action_frame=float(f),
+                           end_frame=45, hitboxes=hbs))
+    return out
+
+
+def test_attack_book_learns_reach_and_startup(tmp_path):
+    from bot.attackbook import AttackBook
+    book = AttackBook()
+    for f in _fsmash_frames():
+        book.observe(f)
+    info = book.get(2, S.ATTACK_S4)
+    assert info.startup == 12 and info.front == pytest.approx(22) and info.damage == 17
+    assert book.get(2, S.ATTACK_S4_HOLD) is info            # la charge = même attaque
+    book.save(tmp_path / "a.json")
+    assert len(AttackBook.load(tmp_path / "a.json")) == 1
+
+
+def test_known_attack_is_blocked_before_its_hitbox_appears():
+    from bot.attackbook import AttackBook
+    book = AttackBook()
+    for f in _fsmash_frames():
+        book.observe(f)
+    brain = Brain(PERFECT, seed=1, attacks=book)
+    learn_stage(brain, -70, 70, 0)
+    frames = _fsmash_frames()
+    reacted_at = None
+    for i, opp in enumerate(frames[:12]):              # aucune hitbox pendant ces frames
+        pad = brain.step(st(Fighter(x=-2.0), replace_hit(opp), 300 + i))
+        if pad.shield and reacted_at is None:
+            reacted_at = i + 1
+    assert reacted_at is not None and reacted_at < 12, reacted_at
+    out_of_range = Brain(PERFECT, seed=1, attacks=book)
+    learn_stage(out_of_range, -70, 70, 0)
+    for i, opp in enumerate(frames[:11]):
+        assert not out_of_range.step(st(Fighter(x=-40.0), replace_hit(opp), 300 + i)).shield
+
+
+def replace_hit(f):
+    from dataclasses import replace
+    return replace(f, hitboxes=[])
+
+
+def test_punishes_or_escapes_a_charging_smash():
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    brain.step(st(Fighter(x=0), Fighter(x=9, status=S.ATTACK_S4_HOLD, facing=-1), 300))
+    assert brain.doing in ("chope", "jab", "course", "bouclier (smash chargé)")
+
+
+# --- bilan de fin de match ---------------------------------------------------
+class _EndingReader:
+    """Faux Ryujinx : 700 frames de combat puis plus rien (écran des résultats)."""
+
+    def __init__(self, bot_index=1):
+        self.bot_index, self.address, self.n = bot_index, 1, 0
+
+    def wait_next_frame(self, timeout=0.25):
+        import time as _t
+        self.n += 1
+        if self.n > 700:
+            _t.sleep(0.01)
+            return None
+        opp = Fighter(x=20, percent=self.n / 10, stocks=3 if self.n < 400 else 2)
+        return st(Fighter(x=-20, stocks=3), opp, self.n)
+
+    def read(self):
+        return None
+
+    def set_intangible(self, *a):
+        return True
+
+    def close(self):
+        pass
+
+
+def test_report_is_written_when_frames_stop(tmp_path, monkeypatch):
+    import time as _t
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    class Pad_:
+        active, message = True, ""
+        def send(self, p): pass
+        def release(self): pass
+        def press_raw(self, *b): pass
+
+    reports = []
+    runner = BotRunner(Settings(slot="2", learning=False), Pad_(), reader_factory=lambda i: _EndingReader(i),
+                       on_report=reports.append)
+    runner.start()
+    deadline = _t.monotonic() + 15
+    while not reports and _t.monotonic() < deadline:
+        _t.sleep(0.05)
+    runner.stop()
+    assert reports, runner.status.message
+    assert "Vainqueur : bot" in reports[0]
+    assert list((tmp_path / "BotSSBU" / "bilans").glob("match_*.txt"))
+    from bot.database import BotDatabase
+    assert BotDatabase(tmp_path / "BotSSBU" / "bot.db").summary()["matchs"] == 1
+
+
+# --- plateformes ---------------------------------------------------------------
+def _battlefield(brain):
+    learn_stage(brain, -70, 70, 0)
+    for i, x in enumerate(range(-50, -10, 3)):        # plateforme gauche y=27, de -50 à -14
+        brain.step(st(Fighter(x=0), Fighter(x=float(x), y=27.0), 50 + i))
+
+
+def test_follows_opponent_onto_a_platform():
+    brain = Brain(PERFECT, seed=3)
+    _battlefield(brain)
+    pads = [brain.step(st(Fighter(x=0, y=0), Fighter(x=-32, y=27), 200 + i)) for i in range(30)]
+    assert any(p.jump for p in pads), brain.doing
+    assert brain.doing in ("monte sur ta plateforme", "frappe sous la plateforme") or \
+        (brain.action and brain.action.name == "monte sur la plateforme") or any(p.lx < 0 for p in pads)
+
+
+def test_no_ground_smash_at_someone_on_a_platform_above():
+    brain = Brain(PERFECT, seed=3)
+    _battlefield(brain)
+    run_names = []
+    for i in range(20):
+        brain.step(st(Fighter(x=-30, y=0), Fighter(x=-28, y=27, status=S.LANDING_ATTACK_AIR, percent=170),
+                      200 + i))
+        if brain.action:
+            run_names.append(brain.action.name)
+    assert not any(n.startswith(("smash avant", "smash bas", "chope", "jab")) for n in run_names), run_names
+
+
+def test_ground_below_finds_the_platform():
+    brain = Brain(PERFECT, seed=3)
+    _battlefield(brain)
+    assert brain.stage.ground_below(-32, 40) == pytest.approx(27, abs=1)
+    assert brain.stage.ground_below(30, 40) == pytest.approx(0, abs=1)
+
+
+# --- 2-frame ---------------------------------------------------------------------
+def test_two_frame_is_launched_before_the_ledge_grab():
+    """Il remonte en haut+B vers le rebord droit : le smash bas doit partir ~6 frames avant l'accroche."""
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    launched_at = None
+    x, y = 95.0, -40.0
+    for i in range(40):
+        opp = Fighter(x=x, y=y, vx=-0.9, vy=1.4, grounded=False, status=S.SPECIAL_HI)
+        brain.step(st(Fighter(x=60.0, facing=1), opp, 300 + i))
+        if brain.action and brain.action.name.startswith("smash bas") and launched_at is None:
+            launched_at = i
+        x, y = x - 0.9, y + 1.4
+    assert launched_at is not None, brain.doing
+    # frame d'accroche prévue : quand il entre dans la zone du rebord
+    grab = next(t for t in range(40) if abs((95 - 0.9 * t) - 73) < 7 and -22 < (-40 + 1.4 * t) < 4)
+    assert 3 <= grab - launched_at <= 8, (grab, launched_at)
+
+
+# --- réapparition invincible ------------------------------------------------------
+def test_drops_off_the_respawn_platform_right_away():
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    pads = [brain.step(st(Fighter(x=0, y=40, status=S.REBIRTH, grounded=True, invincible=True),
+                          Fighter(x=30), 100 + i)) for i in range(12)]
+    assert any(p.ly < -0.5 for p in pads), brain.doing
+    assert any(p.ly == 0 for p in pads)          # relâché entre deux appuis, sinon le jeu l'ignore
+
+
+def test_invincible_bot_attacks_instead_of_shielding():
+    brain = Brain(PERFECT, seed=1)
+    learn_stage(brain, -70, 70, 0)
+    for i in range(10):
+        pad = brain.step(st(Fighter(x=0, invincible=True),
+                            Fighter(x=40, status=S.ATTACK_S4_HOLD), 100 + i))
+        assert not pad.shield, brain.doing
+
+
+# --- disjoint ------------------------------------------------------------------------
+def _sword_book():
+    from bot.attackbook import AttackBook, AttackInfo
+    book = AttackBook()
+    book.attacks["19:%d" % S.ATTACK_S3] = AttackInfo(7, 30, 2, 15, 0, 10, 5)   # ftilt à épée : 30 de portée
+    return book
+
+
+def test_poke_range_sees_the_sword():
+    assert _sword_book().poke_range(19) == pytest.approx(30)
+    assert _sword_book().poke_range(2) is None
+
+
+def test_stays_out_of_sword_range():
+    brain = Brain(PERFECT, seed=2, attacks=_sword_book())
+    learn_stage(brain, -70, 70, 0)
+    pads = [brain.step(st(Fighter(x=0, kind=2), Fighter(x=26, kind=19), 100 + i)) for i in range(3)]
+    assert all(p.lx <= 0 for p in pads) and any(p.lx < 0 or p.shield for p in pads), (brain.doing, pads)
+
+
+# --- prédire ce qui touche et ce qui ne touche pas -------------------------------------
+def _book_with_ftilt():
+    from bot.attackbook import AttackBook, AttackInfo
+    book = AttackBook()
+    book.attacks["2:%d" % S.ATTACK_S3] = AttackInfo(8, 18, 2, 15, 0, 9, 4)   # ftilt : 18 devant
+    return book
+
+
+def test_knows_an_attack_will_miss_and_does_not_shield():
+    book = _book_with_ftilt()
+    brain = Brain(PERFECT, seed=1, attacks=book)
+    learn_stage(brain, -70, 70, 0)
+    opp = Fighter(x=0, kind=2, status=S.ATTACK_S3, facing=1, action_frame=1)
+    bot = Fighter(x=30, kind=7)          # 30 de distance : le ftilt (18) ne l'atteint pas
+    assert book.will_hit(bot, opp) is False
+    pad = brain.step(st(bot, opp, 100))
+    assert not pad.shield
+
+
+def test_knows_an_attack_will_hit():
+    book = _book_with_ftilt()
+    opp = Fighter(x=0, kind=2, status=S.ATTACK_S3, facing=1, action_frame=1)
+    assert book.will_hit(Fighter(x=14), opp) is True
+    assert book.will_hit(Fighter(x=-14), opp) is False      # derrière lui : le coup part de l'autre côté
+    assert book.will_hit(Fighter(x=26, vx=-2.0), opp) is True  # il court dedans
+
+
+# --- t-bag -> furie -------------------------------------------------------------------
+def _tbag(brain, start=200, stocks=3):
+    i = start
+    for _ in range(3):
+        for status in (S.SQUAT, S.SQUAT_WAIT, S.SQUAT_WAIT, 0, 0):
+            brain.step(st(Fighter(x=0, stocks=3), Fighter(x=15, status=status, stocks=stocks), i))
+            i += 1
+    return i
+
+
+def test_tbag_triggers_rage_until_the_bot_takes_a_stock():
+    brain = Brain(LEVELS["facile"], seed=1)
+    learn_stage(brain, -70, 70, 0)
+    _tbag(brain)
+    assert brain.rage and brain.intangible and brain.level.label == LEVELS["parfait"].label
+    brain.set_level(LEVELS["moyen"])                       # le Coaching ne le calme pas
+    assert brain.level.label == LEVELS["parfait"].label
+    brain.step(st(Fighter(x=0, stocks=3), Fighter(x=15, stocks=2), 400))   # il te prend une vie
+    assert not brain.rage and not brain.intangible
+    assert brain.level.label == LEVELS["moyen"].label
+
+
+def test_crouching_once_is_not_a_tbag():
+    brain = Brain(LEVELS["facile"], seed=1)
+    learn_stage(brain, -70, 70, 0)
+    for i, status in enumerate((S.SQUAT, S.SQUAT_WAIT, 0, 0)):
+        brain.step(st(Fighter(x=0), Fighter(x=15, status=status), 200 + i))
+    assert not brain.rage
+
+
+def test_tbag_punishment_can_be_turned_off():
+    brain = Brain(LEVELS["facile"], seed=1)
+    brain.punish_tbag = False
+    learn_stage(brain, -70, 70, 0)
+    _tbag(brain)
+    assert not brain.rage

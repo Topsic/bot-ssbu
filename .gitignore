@@ -32,3 +32,6 @@ title.keys
 build/
 dist/
 *.spec
+
+# version écrite par scripts/build_exe.ps1
+bot/_build.py

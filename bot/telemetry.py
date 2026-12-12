@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from . import constants as S
 
 TELEMETRY_MAGIC = b"SSBUAI_V"
-TELEMETRY_VERSION = 1
+TELEMETRY_VERSION = 2          # 2 : ressources et blocs de Steve à la fin du paquet
+OLD_TELEMETRY_VERSION = 1      # plugin pas encore mis à jour : tout marche, sauf ce qui concerne Steve
 MAX_HITBOXES = 4
 MAX_PLATFORMS = 6
+MAX_BLOCKS = 8
+MATERIALS = ("bois", "pierre", "fer", "or", "redstone", "diamant", "terre")
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +86,19 @@ class RawFighter(ctypes.LittleEndianStructure):
     ]
 
 
-class RawPacket(ctypes.LittleEndianStructure):
+class RawBlock(ctypes.LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("active", ctypes.c_uint8), ("_pad", ctypes.c_uint8 * 3),
+                ("x", ctypes.c_float), ("y", ctypes.c_float)]
+
+
+class RawPickel(ctypes.LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("materials", ctypes.c_uint8 * len(MATERIALS)), ("block_count", ctypes.c_uint8),
+                ("blocks", RawBlock * MAX_BLOCKS)]
+
+
+class RawPacketV1(ctypes.LittleEndianStructure):
     _pack_ = 1
     _fields_ = [
         ("magic", ctypes.c_char * 8), ("version", ctypes.c_uint32),
@@ -95,7 +110,13 @@ class RawPacket(ctypes.LittleEndianStructure):
     ]
 
 
+class RawPacket(ctypes.LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = RawPacketV1._fields_ + [("pickel", RawPickel * 2)]
+
+
 PACKET_SIZE = ctypes.sizeof(RawPacket)
+PACKET_V1_SIZE = ctypes.sizeof(RawPacketV1)
 FRAME_COUNT_OFFSET = RawPacket.frame_count.offset
 COMMANDS_OFFSET = RawPacket.commands.offset
 
@@ -141,6 +162,9 @@ class Fighter:
     two_frame: bool = False
     kind: int = 0
     hitboxes: List[Hitbox] = field(default_factory=list)
+    # Steve : ressources lues par le plugin (None = inconnu : autre perso ou ancien plugin)
+    materials: Optional[Dict[str, int]] = None
+    blocks: List[Tuple[float, float]] = field(default_factory=list)   # ses blocs posés (x, y)
 
     # -- petits raccourcis lisibles --------------------------------------
     @property
@@ -171,12 +195,12 @@ class GameState:
     opp: Fighter
 
 
-def _fighter(raw: RawFighter) -> Fighter:
+def _fighter(raw: RawFighter, pickel: Optional[RawPickel] = None) -> Fighter:
     hitboxes = [
         Hitbox(h.damage, h.angle, h.radius, h.x1, h.y1, h.x2, h.y2)
         for h in raw.hitboxes if h.active
     ]
-    return Fighter(
+    f = Fighter(
         x=raw.pos_x, y=raw.pos_y, vx=raw.vel_x, vy=raw.vel_y,
         facing=1.0 if raw.facing >= 0 else -1.0,
         percent=raw.percent, shield_hp=raw.shield_hp, stocks=raw.stocks,
@@ -191,27 +215,69 @@ def _fighter(raw: RawFighter) -> Fighter:
         invincible=raw.invincibility_frames > 0,
         two_frame=raw.ledge_two_frame_vuln > 0,
         kind=int(raw.fighter_kind), hitboxes=hitboxes,
+        materials=_materials(pickel), blocks=_blocks(pickel),
     )
+    _steve_status(f)
+    return f
+
+
+def _steve_status(f: Fighter) -> None:
+    """Steve a ses propres statuts de haut+B : le plugin ne voit pas qu'il a déjà utilisé ses élytres."""
+    if f.kind != S.PICKEL_KIND:
+        return
+    if f.status in S.PICKEL_UP_B_FALL:
+        f.up_b_available = False
+        f.helpless = f.helpless or f.status == 0x20F
+
+def _materials(pickel: Optional[RawPickel]) -> Optional[Dict[str, int]]:
+    if pickel is None or pickel.materials[0] == 0xFF:
+        return None
+    return {name: int(pickel.materials[i]) for i, name in enumerate(MATERIALS)}
+
+
+def _blocks(pickel: Optional[RawPickel]) -> List[Tuple[float, float]]:
+    if pickel is None:
+        return []
+    n = min(int(pickel.block_count), MAX_BLOCKS)
+    return [(b.x, b.y) for b in pickel.blocks[:n] if b.active]
 
 
 def parse_packet(data: bytes, bot_index: int) -> Optional[GameState]:
     """Convertit les octets lus en RAM. Retourne None si ce n'est pas un paquet valide."""
-    if len(data) < PACKET_SIZE:
+    if len(data) < PACKET_V1_SIZE:
         return None
-    pkt = RawPacket.from_buffer_copy(data[:PACKET_SIZE])
-    if pkt.magic != TELEMETRY_MAGIC or pkt.version != TELEMETRY_VERSION:
+    head = RawPacketV1.from_buffer_copy(data[:PACKET_V1_SIZE])
+    if head.magic != TELEMETRY_MAGIC:
+        return None
+    if head.version == TELEMETRY_VERSION and len(data) >= PACKET_SIZE:
+        pkt = RawPacket.from_buffer_copy(data[:PACKET_SIZE])
+        pickel = [pkt.pickel[0], pkt.pickel[1]]
+    elif head.version == OLD_TELEMETRY_VERSION:
+        pkt, pickel = head, [None, None]
+    else:
         return None
     return GameState(
         frame=int(pkt.frame_count),
         in_match=bool(pkt.is_in_match),
-        bot=_fighter(pkt.fighters[bot_index]),
-        opp=_fighter(pkt.fighters[1 - bot_index]),
+        bot=_fighter(pkt.fighters[bot_index], pickel[bot_index]),
+        opp=_fighter(pkt.fighters[1 - bot_index], pickel[1 - bot_index]),
     )
 
 
-def build_packet(frame: int, fighters: Tuple[dict, dict], in_match: bool = True) -> bytes:
-    """Fabrique un paquet binaire (utile pour les tests et le mode démo)."""
+def build_packet(frame: int, fighters: Tuple[dict, dict], in_match: bool = True,
+                 steve: Tuple[Optional[dict], Optional[dict]] = (None, None)) -> bytes:
+    """Fabrique un paquet binaire (utile pour les tests et le mode démo).
+    steve[i] : {"materials": {...}, "blocks": [(x, y), ...]} pour un Steve."""
     pkt = RawPacket()
+    for i in range(2):
+        p = pkt.pickel[i]
+        info = steve[i]
+        for k in range(len(MATERIALS)):
+            p.materials[k] = 0xFF if info is None else int((info.get("materials") or {}).get(MATERIALS[k], 0))
+        blocks = [] if info is None else list(info.get("blocks", []))[:MAX_BLOCKS]
+        p.block_count = len(blocks)
+        for k, (x, y) in enumerate(blocks):
+            p.blocks[k].active, p.blocks[k].x, p.blocks[k].y = 1, x, y
     pkt.magic = TELEMETRY_MAGIC
     pkt.version = TELEMETRY_VERSION
     pkt.frame_count = frame

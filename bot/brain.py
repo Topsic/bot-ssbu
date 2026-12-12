@@ -28,6 +28,12 @@ from typing import Callable, Deque, Dict, Optional, Tuple
 
 from . import actions as A
 from . import constants as S
+from .attackbook import AttackBook
+from . import hitcheck as hc
+STEVE = 88       # Steve / Alex / Zombie / Enderman
+BLOCK_RESERVE = 3   # Steve garde toujours de quoi poser 3 blocs pour remonter
+DEFAULT_STARTUP = {m: r.startup + (3 if m in ("nair", "fair", "bair", "uair", "dair") else 0)
+                   for m, r in hc.DEFAULT.items()}
 from .actions import Action
 from .characters import CharacterProfile, profile
 from .difficulty import Difficulty
@@ -90,8 +96,10 @@ Option = Tuple[float, Callable[[], Action]]
 class Brain:
     def __init__(self, level: Difficulty, seed: Optional[int] = None, style: str = "equilibre",
                  drill: Optional[str] = None, learner: Optional[OptionLearner] = None,
-                 taunt: bool = True, intangible: bool = False) -> None:
+                 taunt: bool = True, intangible: bool = False, attacks: Optional[AttackBook] = None) -> None:
         self.level = level
+        self.attacks = attacks if attacks is not None else AttackBook()   # toutes les attaques déjà vues
+        self.habit_seed: dict = {}
         self.intangible = intangible   # les coups le traversent : inutile de se défendre
         self.rng = random.Random(seed)
         self.style = style if style in STYLES else "equilibre"
@@ -102,8 +110,20 @@ class Brain:
 
     # ------------------------------------------------------------------ état
     def reset(self) -> None:
+        if getattr(self, "rage", False):
+            self._end_rage()
+        self.rage = False                # furie : déclenchée quand l'adversaire le t-bag
+        self.punish_tbag = getattr(self, "punish_tbag", True)
+        self._squats: Deque[int] = deque(maxlen=8)
+        self.hits = hc.HitTracker()      # chaque coup lancé : touché ou raté ?
+        self.last_hit: Optional[Tuple[str, bool]] = None
+        self._opp_was_squatting = False
+        self._rage_end_stocks = 0
         self.stage = StageModel()
         self.profile = OpponentProfile()
+        # habitudes retenues des sessions précédentes (base de données) : le bot te connaît déjà
+        for cat, attr in (("rebord", "ledge"), ("defense", "defense")):
+            getattr(self.profile, attr).update(self.habit_seed.get(cat, {}))
         self.history: Deque[Fighter] = deque(maxlen=90)
         self.action: Optional[Action] = None
         self.tick = 0
@@ -122,9 +142,16 @@ class Brain:
         self._celebrate_until = 0
         self._last_opp_stocks: Optional[int] = None
         self._recovery_plan: Optional[str] = None
+        self._side_b_used = False
+        self._block_used = False          # Steve : un seul bloc par saut, rechargé en touchant le sol
+        self._ledge_block_at = -9999      # Steve : dernier bloc posé sur le rebord
+        self._last_mine = -9999
         self._trap_gap: Optional[int] = None
 
     def set_level(self, level: Difficulty) -> None:
+        if getattr(self, "rage", False):
+            self._level_before_rage = level     # en furie, il reste parfait ; on reprendra ce niveau après
+            return
         self.level = level
         self.delay = min(max(self.delay, level.reaction_min), level.reaction_max)
 
@@ -154,6 +181,10 @@ class Brain:
         self.doing = action.name
         return action.next_pad()
 
+    def _ctx(self, context: str) -> str:
+        """Situation + perso adverse : ce qui marche contre Bowser n'est pas ce qui marche contre Fox."""
+        return f"{context}|k{self.opp_char.kind}"
+
     def _pick(self, context: str, options: Dict[str, Option], bot: Fighter, opp: Fighter) -> Pad:
         """Choisit une option : par l'apprentissage s'il est actif, sinon au hasard pondéré."""
         mult = STYLES[self.style][1]
@@ -164,8 +195,9 @@ class Brain:
             return NEUTRAL
         weights = [options[n][0] * mult.get(n, 1.0) for n in names]
         if self.learner is not None:
-            choice = self.learner.choose(context, names, weights, self.rng)
-            self.learner.record(context, choice, self.tick, bot, opp)
+            ctx = self._ctx(context)
+            choice = self.learner.choose(ctx, names, weights, self.rng)
+            self.learner.record(ctx, choice, self.tick, bot, opp)
         else:
             choice = self.rng.choices(names, weights)[0]
         return self._start(options[choice][1]())
@@ -182,7 +214,15 @@ class Brain:
         if n <= 0 or (pad.lx == 0 and pad.ly == 0):
             return pad
         clamp = lambda v: max(-1.0, min(1.0, v))  # noqa: E731
-        return pad.copy(lx=clamp(pad.lx + self.rng.gauss(0, n)), ly=clamp(pad.ly + self.rng.gauss(0, n)))
+        # le bruit (imprécision humaine) ne touche QUE les axes déjà utilisés : un axe au repos reste
+        # exactement à 0, sinon le perso glisse tout seul (effet « joycon drift »)
+        lx = clamp(pad.lx + self.rng.gauss(0, n)) if pad.lx else 0.0
+        ly = clamp(pad.ly + self.rng.gauss(0, n)) if pad.ly else 0.0
+        if lx and pad.lx and (lx > 0) != (pad.lx > 0):
+            lx = 0.0      # le bruit ne doit jamais inverser la direction voulue
+        if ly and pad.ly and (ly > 0) != (pad.ly > 0):
+            ly = 0.0
+        return pad.copy(lx=lx, ly=ly)
 
     def _kill_percent(self, opp: Fighter) -> float:
         # plus l'adversaire est proche d'un bord, plus il meurt tôt
@@ -194,8 +234,13 @@ class Brain:
         bot = state.bot
         real_opp = state.opp
         self.history.append(real_opp)
+        self.stage.set_blocks(bot.blocks + real_opp.blocks,
+                              known=bot.materials is not None or real_opp.materials is not None)
+        self.stage.steve_present = S.PICKEL_KIND in (bot.kind, real_opp.kind)
         self.stage.observe(bot)
         self.stage.observe(real_opp)
+        self.attacks.observe(real_opp)      # apprend les attaques de l'adversaire...
+        self.attacks.observe(bot)           # ...et celles de son propre perso
         self.char = profile(bot.kind)
         self.opp_char = profile(real_opp.kind)
         opp = self._perceive()
@@ -204,16 +249,67 @@ class Brain:
         if self.learner is not None:
             self.learner.observe(self.tick, bot, real_opp, self.stage)
 
+        self._watch_tbag(bot, real_opp)
+        result = self.hits.update(self.tick, real_opp, self.learner)
+        if result is not None:
+            self.last_hit = result
+
         # vie prise à l'adversaire -> moment de chambrer
         if self._last_opp_stocks is not None and real_opp.stocks < self._last_opp_stocks:
             self._celebrate_until = self.tick + 150
         self._last_opp_stocks = real_opp.stocks
 
+        if state.in_match and bot.status == S.REBIRTH:
+            # plateforme de réapparition : il est invincible, chaque frame passée dessus est perdue.
+            # On descend tout de suite vers l'adversaire (stick bas, relâché, puis on recommence :
+            # le jeu ignore l'entrée pendant la descente de la plateforme, donc on insiste).
+            self.action = None
+            self.doing = "descend de la plateforme (invincible)"
+            self._rebirth_tick = getattr(self, "_rebirth_tick", 0) + 1
+            if self._rebirth_tick % 6 < 3:
+                return Pad(lx=sign(opp.x - bot.x) * 0.4, ly=-1.0)
+            return NEUTRAL
+        self._rebirth_tick = 0
         if not state.in_match or bot.status in S.NOT_IN_PLAY:
             self.action = None
             self.doing = "hors combat"
             return NEUTRAL
         return self._noise(self._think(bot, opp))
+
+    # ------------------------------------------------------------ t-bag -> furie
+    def _watch_tbag(self, bot: Fighter, opp: Fighter) -> None:
+        """Tu t'accroupis 3 fois en 1,5 s près de lui (ou pendant qu'il réapparaît) : c'est un t-bag.
+
+        Il passe alors en furie : niveau parfait + intouchable, jusqu'à ce qu'il t'ait pris une vie."""
+        if self.rage:
+            if opp.stocks <= self._rage_end_stocks:
+                self._end_rage()
+            return
+        squatting = opp.status in (S.SQUAT, S.SQUAT_WAIT) and opp.grounded
+        near = abs(opp.x - bot.x) < 45 or bot.status in S.NOT_IN_PLAY
+        if squatting and not self._opp_was_squatting and near:
+            self._squats.append(self.tick)
+        self._opp_was_squatting = squatting
+        recent = [t for t in self._squats if self.tick - t <= 90]
+        if self.punish_tbag and len(recent) >= 3:
+            self._start_rage(opp)
+
+    def _start_rage(self, opp: Fighter) -> None:
+        from .difficulty import LEVELS
+        self.rage = True
+        self._squats.clear()
+        self._rage_end_stocks = opp.stocks - 1
+        self._level_before_rage = self.level
+        self._intangible_before_rage = self.intangible
+        self.level = LEVELS["parfait"]
+        self.intangible = True
+        self.action = None
+        self.doing = "T-BAG ! mode furie"
+
+    def _end_rage(self) -> None:
+        self.rage = False
+        self.level = getattr(self, "_level_before_rage", self.level)
+        self.intangible = getattr(self, "_intangible_before_rage", False)
 
     def _track_opp_move(self, opp: Fighter) -> None:
         if opp.status != self._opp_move_status:
@@ -243,14 +339,31 @@ class Brain:
 
         # 2. finir une action non annulable... sauf si le jeu ne l'a pas encore engagée
         #    (ex : les frames de relâchement après un coup) et qu'une attaque arrive
+        # hors de la scène, seule une action de remontée (ou un aérien d'edgeguard) a le droit de continuer
+        if (self.action and not self.action.done and self.stage.offstage(bot)
+                and not self.action.name.startswith(("remontée", "double saut", "esquive", "saut",
+                                                     "nair", "fair", "bair", "uair", "dair"))):
+            self.action = None
         if self.action and not self.action.done and not self.action.interruptible:
             committed = (self.action.index < 2 or bot.on_ledge or self.stage.offstage(bot)
                          or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1))
-            if not committed and not self.intangible:
+            if not committed and not self.intangible and not bot.invincible:
                 pad = self._defend(bot, opp)
                 if pad is not None:
                     return pad
             return self.action.next_pad()
+
+        if bot.grounded or bot.on_ledge:
+            self._side_b_used = False     # le spécial côté redevient disponible
+            self._block_used = False
+
+        # debout sur un bloc hors de la scène : on rentre sur la scène avant qu'il ne casse
+        if (bot.grounded and self.stage.floor_seen and not self.stage.over_stage(bot.x, 2)
+                and (bot.y < self.stage.floor - 3
+                     or abs(bot.x - self.stage.ledge_x(self.stage.side(bot.x))) > 10)):
+            toward = sign(self.stage.center - bot.x)
+            self.doing = "repart du bloc vers la scène"
+            return self._start(A.jump(toward))
 
         # 3. rebord
         if bot.on_ledge or bot.status in S.LEDGE:
@@ -271,7 +384,7 @@ class Brain:
             return self._teabag()
 
         # 5. défense (inutile quand il est intangible : il fonce)
-        if self.drill != "punition" and not self.intangible:
+        if self.drill != "punition" and not self.intangible and not bot.invincible:
             pad = self._defend(bot, opp)
             if pad is not None:
                 return pad
@@ -336,7 +449,8 @@ class Brain:
         # tech : appuyer sur bouclier peu avant de toucher le sol
         falling = bot.vy < -0.5 and not bot.grounded
         if falling and self.tick >= self._tech_lock and self.stage.over_stage(bot.x, 2):
-            frames_to_ground = (bot.y - self.stage.floor) / max(0.5, -bot.vy)
+            ground = self.stage.ground_below(bot.x, bot.y)
+            frames_to_ground = (bot.y - ground) / max(0.5, -bot.vy)
             window = 2 + lv.lookahead
             if frames_to_ground <= window:
                 self._tech_lock = self.tick + 40   # le jeu bloque le tech 40 frames après un appui
@@ -397,30 +511,57 @@ class Brain:
         if self._recovery_plan is None:
             plans = {"rebord": 2.0, "haut": 1.0, "bas": 0.7}
             if self.learner is not None:
-                self._recovery_plan = self.learner.choose("remontee", list(plans), list(plans.values()),
-                                                          self.rng)
-                self.learner.record("remontee", self._recovery_plan, self.tick, bot, opp)
+                ctx = self._ctx("remontee")
+                self._recovery_plan = self.learner.choose(ctx, list(plans), list(plans.values()), self.rng)
+                self.learner.record(ctx, self._recovery_plan, self.tick, bot, opp)
             elif lv.reads_habits and abs(opp.x - ledge_x) < 25 and opp.grounded:
                 self._recovery_plan = "haut"        # l'adversaire garde le rebord : on passe par-dessus
             else:
                 self._recovery_plan = "rebord"
-        target_y = self.stage.floor + {"rebord": 0.0, "haut": 25.0, "bas": -12.0}[self._recovery_plan]
+        # le rebord s'attrape un peu sous le niveau du sol : on vise là, pas le dessus de la scène
+        target_y = self.stage.floor + {"rebord": -6.0, "haut": 25.0, "bas": -14.0}[self._recovery_plan]
 
         dx = abs(bot.x - ledge_x)
         below = target_y - bot.y                  # > 0 : on est sous la cible
         dist = math.hypot(dx, below)
         clumsy = not self._roll("recovery", lv.recovery_skill, self.tick // 180)
 
+        steve = self._is_steve(bot)
+        if steve and bot.status in S.PICKEL_CART:
+            # dans le wagonnet hors de la scène : il tombe, on saute dehors tout de suite
+            self.doing = "saute du wagonnet"
+            return Pad(lx=toward, jump=self.tick % 2 == 0)
+        if steve and bot.status in S.PICKEL_UP_B:
+            # élytres : on vole vers le rebord, en piquant si on est au-dessus, en remontant sinon
+            self.doing = f"remontée en élytres ({self._recovery_plan})"
+            return Pad(lx=toward, ly=max(-0.7, min(0.7, below / 25.0)))
         if bot.helpless or bot.status == S.SPECIAL_HI:
             self.doing = f"remontée ({self._recovery_plan})"
             return Pad(lx=toward)
         if self.action and not self.action.done:
             return self.action.next_pad()
 
+        # Steve : un bloc sous ses pieds dès qu'il tombe à hauteur du rebord. Il s'y pose, ce qui lui
+        # rend son saut et son haut+B : la remontée la plus sûre du jeu.
+        # Le bloc refait tout (saut, élytres) : on le pose dès qu'on redescend, sauf si le rebord est
+        # déjà à portée de saut. Sans matériaux, on garde saut et élytres pour plus tard.
+        jump_reach = 35.0 * bot.jumps_left
+        if (steve and self._can_block(bot) and not self._block_used and bot.vy <= 0 and dx > 8
+                and below > -30 and (dx > jump_reach or below > 10)):
+            self._block_used = True
+            self.doing = "pose un bloc pour remonter"
+            return self._start(A.down_b())
+
         # double saut dès qu'on chute sous la cible, ou qu'on est loin
         if bot.jumps_left > 0 and bot.vy <= 0 and (below > -5 or dx > 60):
             if not clumsy or self.rng.random() < 0.5:
                 return self._start(A.double_jump(toward))
+
+        # loin à l'horizontale mais pas trop bas : spécial côté (Fox, Falco, Luigi, Little Mac...)
+        if (self.char.side_b and not self._side_b_used and dx > 45
+                and -35 < below < 25 and (bot.jumps_left == 0 or dx > 80)):
+            self._side_b_used = True
+            return self._start(A.side_b_recovery(toward))
 
         # haut+B quand le rebord est à portée (portée selon le perso)
         reach = UP_B_RANGE * self.char.recovery * (1.4 if clumsy else 1.0)
@@ -428,7 +569,9 @@ class Brain:
             reach *= 0.8                          # on attend plus tard, plus près
         if bot.up_b_available and (dist < reach or (bot.jumps_left == 0 and below > 15)):
             if bot.jumps_left == 0 or below > 10 or clumsy:
-                return self._start(A.up_b(toward))
+                # orienté vers le rebord : plus on est loin à côté, plus on part en diagonale
+                angle = dx / max(1.0, dx + max(0.0, below))
+                return self._start(A.up_b(toward, 0.25 + 0.6 * angle))
 
         # dernier recours : esquive aérienne vers le rebord
         if bot.jumps_left == 0 and not bot.up_b_available and bot.airdodge_available and dist < 25:
@@ -457,8 +600,13 @@ class Brain:
             return False
         dx = bot.x - opp.x
         dy = bot.y - opp.y
+        if opp.status == S.SPECIAL_HI and self.stage.offstage(opp, margin=4) and abs(dx) > 12:
+            return False        # il remonte de loin : pas de bouclier, la garde du rebord va le punir
         facing_bot = sign(dx) == opp.facing or opp.status == S.ATTACK_AIR or opp.status in S.SPECIALS
         reach = 34 if opp.status in S.SLOW_STARTUP or opp.status == S.ATTACK_DASH else 26
+        known = self.attacks.poke_range(opp.kind)
+        if known is not None:
+            reach = max(reach, known + 6)       # perso à épée : on sait qu'il touche plus loin
         return facing_bot and abs(dx) < reach and -15 < dy < 25
 
     def _defend(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
@@ -467,6 +615,24 @@ class Brain:
         grab_threat = opp.status in (S.CATCH, S.CATCH_DASH, S.CATCH_TURN) and dist < 20 and bot.grounded
         horizon = 3 + lv.lookahead
         t = self._threat(bot, opp, horizon)
+        if t is None:
+            # attaque déjà vue : on sait dès sa 1re frame si (et quand) elle va toucher
+            known = self.attacks.threat(bot, opp)
+            if known is not None:
+                if known > horizon:
+                    self._calm_frames += 1
+                    return None              # pas encore : on se défendra pile au bon moment
+                t = known
+            elif self.attacks.will_hit(bot, opp) is False and opp.status not in S.SMASH_CHARGE:
+                # coup déjà vu, et il sait qu'il ne le touchera pas : ni bouclier ni esquive inutile,
+                # il reste libre de punir le coup dans le vide
+                self._calm_frames += 1
+                self.doing = "sait que ce coup ne le touche pas"
+                return None
+        if opp.status in S.SMASH_CHARGE and (t is not None or abs(opp.x - bot.x) < 32):
+            pad = self._vs_smash_charge(bot, opp)
+            if pad is not None:
+                return pad
         startup = t is None and self._startup_threat(bot, opp)
         if t is None and not startup and not grab_threat:
             self._calm_frames += 1
@@ -497,9 +663,39 @@ class Brain:
         if bot.shield_hp < 12:
             return self._start(A.roll(away) if not self.stage.near_edge(bot.x + away * 25, 0)
                                else A.spot_dodge())
-        if lv.parry and bot.shielding and t is not None and t <= 2:
+        if lv.parry and bot.shielding and t is not None and t <= 3:
             return self._start(A.parry())
+        if (self.learner is not None and not bot.shielding and t is not None
+                and opp.status not in S.SMASH_CHARGE):
+            # quelle défense marche contre CETTE attaque de CE perso ? (appris au fil des matchs)
+            roll_ok = not self.stage.near_edge(bot.x + away * 25, 0)
+            options: Dict[str, Option] = {
+                "bouclier": (3.0, lambda: A.shield(max(4, t + 4))),
+                "esquive": (1.5 if t <= 4 else 0.0, A.spot_dodge),
+                "roulade": (1.0 if roll_ok else 0.0, lambda: A.roll(away)),
+                "saut": (0.8 if t >= 4 else 0.0, lambda: A.jump(away)),
+            }
+            return self._pick(f"defense:{opp.status}", options, bot, opp)
         self.doing = "bouclier"
+        return Pad(shield=True)
+
+    def _vs_smash_charge(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
+        """L'adversaire charge un smash : il est immobile et vulnérable, mais le coup part à tout moment."""
+        lv = self.level
+        if not bot.grounded or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1):
+            return None
+        dx = opp.x - bot.x
+        d = sign(dx)
+        if not self._roll("punish", lv.punish_chance, hash((opp.status, self.tick // 60))):
+            return None
+        self.action = None
+        if abs(dx) < 13:
+            self.doing = "punit le smash chargé"
+            return self._start(A.grab() if abs(opp.y - bot.y) < 6 else A.jab())
+        if not self.stage.near_edge(bot.x - d * 25, 0):
+            self.doing = "sort de la portée du smash"
+            return self._start(A.dash(-d, 6))
+        self.doing = "bouclier (smash chargé)"
         return Pad(shield=True)
 
     def _out_of_shield(self, bot: Fighter, opp: Fighter) -> Pad:
@@ -509,6 +705,15 @@ class Brain:
         opp_stuck = (opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox) \
             or opp.status in S.VULNERABLE
         if opp_stuck and abs(dx) < 30 and self._roll("oos", lv.punish_chance, self._opp_move_status + self.tick // 60):
+            if self.learner is not None:
+                options: Dict[str, Option] = {
+                    "chope": (3.0 if abs(dx) < 14 and opp.grounded else 0.0, A.oos_grab),
+                    "haut_b": (2.0 if abs(dx) < 18 else 0.0, A.oos_up_b),
+                    "nair": (2.0 if abs(dx) < 20 else 0.5,
+                             lambda: A.oos_aerial("nair" if abs(dx) < 16 else "toward", d, bot.facing)),
+                    "garder": (0.5, lambda: A.shield(6)),
+                }
+                return self._pick("hors_bouclier", options, bot, opp)
             if abs(dx) < 14 and opp.grounded:
                 return self._start(A.oos_grab())
             if abs(dx) < 18 and opp.y - bot.y > 5:
@@ -529,13 +734,27 @@ class Brain:
         if self.drill == "remontee":
             return self._start(A.throw(edge_dir, 0.0))   # toujours vers le vide
         kill = opp.percent >= self._kill_percent(opp) - 10
+        if self.learner is not None:
+            options: Dict[str, Option] = {
+                "vers_le_bord": (3.0 if kill else 1.0, lambda: A.throw(edge_dir, 0.0)),
+                "arriere": (1.0, lambda: A.throw(-edge_dir, 0.0)),
+                "haut": (2.5 if opp.percent < 60 else (1.5 if kill else 0.7), lambda: A.throw(0.0, 1.0)),
+                "bas": (1.5 if opp.percent < 90 else 0.5, lambda: A.throw(0.0, -1.0)),
+            }
+            return self._pick("projection_tue" if kill else "projection", options, bot, opp)
         if kill:
             return self._start(A.throw(edge_dir, 0.0))   # projeter vers le bord le plus proche
         if opp.percent < 60:
             return self._start(A.throw(0.0, 1.0))        # projection haut -> combo
         return self._start(A.throw(0.0, -1.0) if self.rng.random() < 0.5 else A.throw(bot.facing, 0.0))
 
+    def _opp_untouchable(self, opp: Fighter) -> bool:
+        """Invincible (réapparition, rebord, esquive, tech...) : frapper maintenant ne sert à rien."""
+        return opp.invincible or opp.status in S.INTANGIBLE_PHASES and opp.frames_left_in_move > 2
+
     def _opp_open(self, opp: Fighter) -> bool:
+        if opp.invincible and opp.status not in S.LONG_STUN:
+            return False
         if opp.status in S.VULNERABLE:
             return True
         if opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox:
@@ -552,51 +771,131 @@ class Brain:
             return None
         if not self._roll("punish", lv.punish_chance, hash((opp.status, self.tick // 60))):
             return None
+        if opp.status in S.LONG_STUN and bot.grounded and opp.grounded:
+            dx = opp.x - bot.x
+            if abs(dx) > 13:
+                run = int(max(1, min(14, (abs(dx) - 9) / RUN_SPEED)))
+                return self._start(A.dash(sign(dx), run))
+            self.doing = "smash chargé sur un adversaire étourdi"
+            charge = 20 if opp.status in (S.BURY, S.BURY_WAIT, S.ICE, S.LAY_DOWN) else 35
+            return self._start(A.fsmash(sign(dx), charge) if abs(opp.y - bot.y) < 6 else A.usmash(charge))
         return self._attack(bot, opp, punish=True)
 
+    # ------------------------------------------------------------ coups qui touchent
+    def _connects(self, bot: Fighter, opp: Fighter, move: str, d: float) -> bool:
+        direction = bot.facing if not bot.grounded else d     # au sol, il se retourne vers sa cible
+        return hc.will_connect(self.attacks, bot, opp, move, direction or d, self.stage.floor)
+
+    def _hit_rate(self, move: str, opp: Fighter) -> float:
+        """Taux de réussite appris de ce coup contre ce perso (0..1), 0.6 si jamais essayé."""
+        if self.learner is None:
+            return 0.6
+        q = self.learner.q.get(f"touche|k{opp.kind}", {}).get(move)
+        if q is None:
+            q = self.learner.q.get("touche", {}).get(move)
+        return 0.6 if q is None else (q + 1.0) / 2.0
+
+    def _move_action(self, move: str, d: float, bot: Fighter, run: int = 1, charge: int = 0) -> Action:
+        if move in ("nair", "fair", "bair", "uair", "dair"):
+            kind = "toward" if move in ("fair", "bair") else move
+            target = d if move != "bair" else -bot.facing
+            if move == "fair":
+                target = bot.facing
+            return (A.air_attack(kind, target, bot.facing) if not bot.grounded
+                    else A.aerial(kind, target, bot.facing, short=True, drift_dir=0.0))
+        return {
+            "jab": A.jab, "grab": A.grab, "utilt": A.utilt,
+            "ftilt": lambda: A.ftilt(d), "dtilt": lambda: A.dtilt(d),
+            "fsmash": lambda: A.fsmash(d, charge), "usmash": lambda: A.usmash(charge), "dsmash": lambda: A.dsmash(charge),
+            "dash_attack": lambda: A.dash_attack(d, run), "dash_grab": lambda: A.dash_grab(d, run),
+        }[move]()
+
+    def _tracked(self, move: str, opp: Fighter, build: Callable[[], Action]) -> Callable[[], Action]:
+        """Enveloppe une option : quand elle est choisie, on surveille si le coup touche."""
+        def make() -> Action:
+            self.hits.launched(move, self.tick, opp, DEFAULT_STARTUP.get(move, 8))
+            return build()
+        return make
+
+    def _launch(self, move: str, d: float, bot: Fighter, opp: Fighter, run: int = 1) -> Pad:
+        startup = hc.reach_of(self.attacks, bot.kind, move).startup + (run if move.startswith("dash") else 0)
+        self.hits.launched(move, self.tick, opp, startup)
+        return self._start(self._move_action(move, d, bot, run))
+
+    def _choose_hit(self, bot: Fighter, opp: Fighter, weights: Dict[str, float], d: float,
+                    context: Optional[str] = None) -> Optional[Pad]:
+        """Parmi les coups proposés, garde ceux qui VONT toucher, pondérés par leur taux de réussite."""
+        ok = {m: w * (0.3 + self._hit_rate(m, opp)) for m, w in weights.items()
+              if w > 0 and self._connects(bot, opp, m, d)}
+        if not ok:
+            return None
+        if context and self.learner is not None and self.drill is None:
+            def build(m: str) -> Action:
+                self.hits.launched(m, self.tick, opp, hc.reach_of(self.attacks, bot.kind, m).startup)
+                return self._move_action(m, d, bot)
+            options: Dict[str, Option] = {m: (w, (lambda m=m: build(m))) for m, w in ok.items()}
+            return self._pick(context, options, bot, opp)
+        if self.rng.random() < self.level.combo_quality:
+            move = max(ok, key=ok.get)
+        else:
+            move = self.rng.choices(list(ok), list(ok.values()))[0]
+        return self._launch(move, d, bot, opp)
+
     def _attack(self, bot: Fighter, opp: Fighter, punish: bool) -> Optional[Pad]:
-        """Choisit le meilleur coup pour toucher l'adversaire depuis la position actuelle."""
+        """Choisit un coup qui va VRAIMENT toucher (position prévue de l'adversaire à la sortie du coup)."""
         dx = opp.x - bot.x
         adx = abs(dx)
         dy = opp.y - bot.y
-        d = sign(dx)
+        d = sign(dx) or bot.facing or 1.0
         kill = opp.percent >= self._kill_percent(opp)
-        opp_low = opp.grounded or opp.y - self.stage.floor < 8
-        best = self.rng.random() < self.level.combo_quality   # sinon : une option correcte mais pas la meilleure
+        down = opp.status in S.KNOCKED_DOWN
+        combo = opp.in_hitstun or opp.status in S.TUMBLE or opp.status in S.CAPTURED
 
         if not bot.grounded:
-            if adx < 25 and -10 < dy < 25:
-                kind = "uair" if dy > 12 and adx < 12 else ("dair" if dy < -8 else "toward")
-                if not best:
-                    kind = "nair"
-                return self._start(A.air_attack(kind, d, bot.facing))
-            return Pad(lx=d)
+            w = {"nair": 2.0, "fair": 2.5 if d * bot.facing > 0 else 0.0, "bair": 3.0 if d * bot.facing < 0 else 0.0,
+                 "uair": 2.5 if dy > 6 else 0.5, "dair": (3.0 if kill else 1.5) if dy < -4 else 0.0}
+            pad = self._choose_hit(bot, opp, w, d)
+            if pad is not None:
+                return pad
+            return Pad(lx=d)                  # pas encore à portée : on dérive vers lui
 
-        if opp_low:
-            if adx < 13:
-                if kill and best:
-                    return self._start(A.usmash() if dy > 4 else A.fsmash(d))
-                if opp.status in S.KNOCKED_DOWN:
-                    return self._start(A.dtilt(d))
-                if opp.status in S.CAPTURED or opp.status in S.HIT:
-                    return self._start(A.ftilt(d))
-                if self.drill == "bouclier":
-                    return self._start(self.rng.choice([A.jab(), A.ftilt(d)]))
-                return self._start(A.grab() if best else A.jab())
-            if adx < 45:
-                run = int(max(1, min(14, (adx - 10) / RUN_SPEED)))
-                if self.stage.near_edge(bot.x + d * run * RUN_SPEED, 4):
-                    return self._start(A.walk(d, 4))
-                if kill or opp.status in S.KNOCKED_DOWN or not best or self.drill == "bouclier":
-                    return self._start(A.dash_attack(d, run))
-                return self._start(A.dash_grab(d, run))
-            return self._start(A.dash(d, 6))
+        # au sol : coups depuis la position actuelle
+        if kill:
+            w = {"fsmash": 3.0, "usmash": 2.5, "dsmash": 2.0, "ftilt": 0.8, "grab": 1.0}
+        elif down:
+            w = {"dtilt": 3.0, "dsmash": 2.0, "ftilt": 1.5, "jab": 1.0}
+        elif combo:
+            w = {"utilt": 2.5, "ftilt": 2.0, "dtilt": 1.5, "jab": 1.0, "usmash": 1.0}
+        else:
+            best = self.rng.random() < self.level.combo_quality
+            w = {"grab": 3.0 if best else 1.5, "jab": 1.5, "ftilt": 2.0, "dtilt": 1.5, "utilt": 1.0}
+        if self.drill == "bouclier":
+            w["grab"] = 0.0
+        if opp.status in S.CAPTURED:
+            w["grab"] = 0.0
+        context = ("punition_tue" if kill else "punition") if punish else None
+        pad = self._choose_hit(bot, opp, w, d, context)
+        if pad is not None:
+            return pad
+        # depuis le sol, un aérien en saut court s'il est juste au-dessus
+        if 4 < dy < 30 and adx < 22:
+            pad = self._choose_hit(bot, opp, {"uair": 2.0, "nair": 1.5}, d)
+            if pad is not None:
+                return pad
+            return self._start(A.aerial("uair", d, bot.facing, short=dy < 18, drift_dir=d * 0.4))
 
-        # adversaire en l'air (ou sur une plateforme)
-        if adx < 14 and 8 < dy < 30:
-            if kill and dy < 18 and best:
-                return self._start(A.usmash())
-            return self._start(A.aerial("uair", d, bot.facing, short=dy < 20, drift_dir=d * 0.4))
+        # rien ne touche d'ici : on se rapproche pour que le coup touche à l'arrivée
+        opp_low = abs(dy) < 7
+        if opp_low and adx < 50:
+            move = "dash_attack" if (kill or down or self.drill == "bouclier"
+                                     or self.rng.random() > self.level.combo_quality) else "dash_grab"
+            gap = hc.best_spacing(self.attacks, bot.kind, move)
+            run = int(max(1, min(14, (adx - gap) / RUN_SPEED)))
+            if self.stage.near_edge(bot.x + d * run * RUN_SPEED, 4):
+                return self._start(A.walk(d, 4))
+            if adx - gap < 6:
+                return self._start(A.walk(d, 3))     # presque à portée : on ajuste en marchant
+            return self._launch(move, d, bot, opp, run)
         if adx < 30 and -5 < dy < 35:
             return self._start(A.aerial("toward", d, bot.facing, short=dy < 18, drift_dir=d))
         if punish:
@@ -614,9 +913,28 @@ class Brain:
         edge_x = self.stage.ledge_x(side)
         dist_edge = abs(bot.x - edge_x)
 
-        # adversaire qui s'accroche : 2 frames de vulnérabilité
+        # 2-frame : quand il attrape le rebord, il est vulnérable 2 frames. Le smash bas est plus lent
+        # que ça : on le lance AVANT, pour que la hitbox sorte pile quand il s'accroche.
+        if dist_edge < 18 and bot.grounded and not (bot.status in BUSY_STATES and bot.frames_left_in_move > 1):
+            startup = self._own_startup(bot, S.ATTACK_LW4, 6)
+            eta = self._frames_to_ledge(opp, edge_x, side)
+            if eta is not None and startup - 1 <= eta <= startup + 1:
+                self.doing = "2-frame (anticipé)"
+                return self._start(A.dsmash())
         if opp.two_frame and dist_edge < 16:
+            self.doing = "2-frame"
             return self._start(A.dsmash())
+
+        # Steve : un bloc posé sur le rebord le recouvre ; l'adversaire ne peut plus s'y accrocher
+        if (self._is_steve(bot) and self._can_block(bot, BLOCK_RESERVE) and bot.grounded and dist_edge < 12
+                and not opp.on_ledge
+                and self.tick - self._ledge_block_at > 240 and not self.stage.ledge_covered(side)
+                and opp.y < self.stage.floor + 10):
+            if bot.facing != side:
+                return Pad(lx=0.3 * side)                   # se tourner vers le vide d'abord
+            self._ledge_block_at = self.tick
+            self.doing = "bloque le rebord"
+            return self._start(A.down_b())
 
         if opp.on_ledge or opp.status in S.LEDGE:
             return self._ledge_trap(bot, opp, edge_x, side)
@@ -642,13 +960,79 @@ class Brain:
         self.doing = "attend la remontée"
         return NEUTRAL
 
+    def _mine_action(self) -> Action:
+        self._last_mine = self.tick
+        return A.mine()
+
+    @staticmethod
+    def _has(f: Fighter, material: str, n: int = 1) -> bool:
+        """Steve a-t-il cette ressource ? Inconnu (ancien plugin) : on suppose que oui."""
+        return f.materials is None or f.materials.get(material, 0) >= n
+
+    @staticmethod
+    def _block_stock(f: Fighter) -> Optional[int]:
+        """De quoi faire des blocs (terre, bois, pierre). None = inconnu (ancien plugin)."""
+        m = f.materials
+        if m is None:
+            return None
+        return m.get("terre", 0) + m.get("bois", 0) + m.get("pierre", 0)
+
+    def _can_block(self, f: Fighter, reserve: int = 0) -> bool:
+        """Un bloc se fabrique avec de la terre, du bois ou de la pierre. `reserve` : ce qu'on garde
+        de côté pour remonter (un bloc au rebord ne doit pas coûter la remontée suivante)."""
+        stock = self._block_stock(f)
+        return stock is None or stock > reserve
+
+    def _material_need(self, f: Fighter) -> int:
+        """0 : rien ne manque ; 1 : à compléter quand c'est calme ; 2 : urgent (la remontée en dépend)."""
+        stock = self._block_stock(f)
+        if stock is None:
+            return 1
+        iron = f.materials.get("fer", 0)
+        if stock < BLOCK_RESERVE * 2:
+            return 2
+        if stock < 12 or iron < 3:
+            return 1
+        return 0
+
+    def _needs_materials(self, f: Fighter) -> bool:
+        return self._material_need(f) > 0
+
+    @staticmethod
+    def _is_steve(f: Fighter) -> bool:
+        return f.kind == STEVE
+
+    def _own_startup(self, bot: Fighter, status: int, default: int) -> int:
+        """Frames avant que le coup du bot touche : appris en le regardant jouer, sinon valeur moyenne."""
+        info = self.attacks.get(bot.kind, status)
+        return int(round(info.startup)) if info is not None else default
+
+    def _frames_to_ledge(self, opp: Fighter, edge_x: float, side: float, horizon: int = 20) -> Optional[int]:
+        """Dans combien de frames l'adversaire (hors de la scène) va attraper ce rebord, s'il y va."""
+        if opp.grounded or opp.on_ledge or not self.stage.offstage(opp) or opp.invincible:
+            return None
+        if self.stage.side(opp.x) != side:
+            return None
+        x, y, vx, vy = opp.x, opp.y, opp.vx, opp.vy
+        rising = opp.status == S.SPECIAL_HI or opp.helpless
+        for t in range(1, horizon + 1):
+            x += vx
+            y += vy
+            if not rising:
+                vy = max(-3.0, vy - 0.09)        # gravité moyenne
+            # zone d'accroche : juste à l'extérieur du bord, un peu sous le niveau du sol
+            if abs(x - (edge_x + side * 3)) < 7 and self.stage.floor - 22 < y < self.stage.floor + 4:
+                return t
+        return None
+
     def _ledge_trap(self, bot: Fighter, opp: Fighter, edge_x: float, side: float) -> Pad:
         lv = self.level
         fav = self.profile.favorite_ledge_option() if lv.reads_habits else None
         if self.learner is not None and self._recovery_plan is None and self.tick % 30 == 0:
-            spot = self.learner.choose("rebord_adv", ["pres", "loin"], [1.0, 1.0], self.rng)
+            ctx = self._ctx("rebord_adv")
+            spot = self.learner.choose(ctx, ["pres", "loin"], [1.0, 1.0], self.rng)
             self._trap_gap = 12 if spot == "pres" else 20
-            self.learner.record("rebord_adv", spot, self.tick, bot, opp)
+            self.learner.record(ctx, spot, self.tick, bot, opp)
         gap = self._trap_gap or (12 if fav == "remontée" else 20)
         stand_x = edge_x - side * gap
         if abs(bot.x - stand_x) > 5:
@@ -671,6 +1055,60 @@ class Brain:
         if self.rng.random() < lv.mistake_rate:
             return self._start(self._random_action(bot, d))
 
+        if self._opp_untouchable(opp) and adx < 40:
+            # il est invincible : on se place juste hors de portée et on attend la fin
+            self.doing = "attend la fin de son invincibilité"
+            return self._start(A.dash(-d, 3) if adx < 18 and not self.stage.near_edge(bot.x - d * 15, 0)
+                               else A.idle(3))
+
+        # le bot est invincible (réapparition, mode Intouchable) : aucun risque, on fonce
+        if (bot.invincible or self.intangible) and not self._opp_untouchable(opp):
+            if not bot.grounded and dy < -4 and adx < 30:
+                self.doing = "fonce sur toi (invincible)"
+                return self._start(A.ff_dair(d))
+            if adx > 22:
+                self.doing = "fonce sur toi (invincible)"
+                return self._start(A.dash_grab(d, int(max(1, min(12, (adx - 10) / RUN_SPEED))))
+                                   if opp.grounded and abs(dy) < 7
+                                   else A.aerial("toward", d, bot.facing, short=dy < 18, drift_dir=d))
+            pad = self._attack(bot, opp, punish=True)
+            if pad is not None:
+                return pad
+
+        # disjoint : l'adversaire a une épée / un coup long. Rester dans sa portée en marchant, c'est
+        # se faire toucher. On reste juste à l'extérieur et on punit quand il frappe dans le vide.
+        reach = self.attacks.poke_range(opp.kind) if opp.grounded and bot.grounded else None
+        if reach is not None and abs(dy) < 8:
+            own = self.attacks.reach(bot.kind, S.ATTACK_S3) or 0.0
+            whiffed = (opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox
+                       and opp.frames_left_in_move > adx / RUN_SPEED + 3)
+            if whiffed and adx < reach + 30:
+                self.doing = "punit le coup dans le vide"
+                return self._start(A.dash_grab(d, int(max(1, (adx - 10) / RUN_SPEED))))
+            danger = reach + 4 > adx > max(own, 14) and opp.status not in S.ATTACKS
+            if danger and not self.stage.near_edge(bot.x - d * 15, 0):
+                self.doing = "hors de portée de son épée"
+                return self._start(A.dash(-d, 3) if self.rng.random() < 0.7 else A.shield(6))
+            if own > reach - 2 and own - 2 < adx < own + 3:
+                self.doing = "touche à distance (portée)"
+                return self._start(A.ftilt(d))
+
+        # l'adversaire est sur une plateforme au-dessus : on le suit ou on le frappe par en dessous
+        if opp.grounded and dy > 8 and self.stage.on_platform(opp) and bot.grounded:
+            plat = self.stage.platform_at(opp.x, opp.y)
+            if adx < 12 and dy < 28:
+                self.doing = "frappe sous la plateforme"
+                return self._start(A.aerial("uair", d, bot.facing, short=dy < 18, drift_dir=d * 0.3))
+            if plat is not None and adx < 55:
+                # viser le milieu de la plateforme (pas le bord, sinon on tombe à côté)
+                target = max(plat[0] + 4, min(plat[1] - 4, opp.x))
+                td = target - bot.x
+                if abs(td) > 40:
+                    return self._start(A.dash(sign(td), int(min(10, (abs(td) - 35) / RUN_SPEED) + 1)))
+                self.doing = "monte sur ta plateforme"
+                return self._start(A.jump_to_platform(sign(td) if abs(td) > 3 else 0.0, dy,
+                                                      min(1.0, abs(td) / 30 + 0.2)))
+
         # sur une plateforme alors que l'adversaire est en bas : on traverse
         if self.stage.on_platform(bot) and dy < -6 and adx < 35:
             return self._start(A.platform_drop())
@@ -678,6 +1116,20 @@ class Brain:
         # se sortir du coin : l'adversaire nous coince contre le bord
         if self.stage.near_edge(bot.x, 14) and self.stage.side(bot.x) == -d and adx < 30:
             return self._start(A.aerial("toward", d, bot.facing, short=False, drift_dir=d))
+
+        # Steve loin de toi : il mine (bois, pierre, fer, de quoi avoir ses meilleurs coups)
+        need = self._material_need(bot) if self._is_steve(bot) else 0
+        if (need and bot.grounded and adx > (35 if need == 2 else 55)
+                and self.tick - self._last_mine > (90 if need == 2 else 180)
+                and not self.stage.near_edge(bot.x, 6) and not (opp.status in S.ATTACKS and adx < 70)
+                and not self.stage.offstage(opp)):
+            self.doing = "mine"
+            return self._start(self._mine_action())
+
+        # un bloc de Steve entre nous, à hauteur du corps : on saute par-dessus au lieu de foncer dedans
+        if bot.grounded and adx > 8 and self.stage.block_between(bot.x, opp.x, bot.y):
+            self.doing = "saute le bloc"
+            return self._start(A.jump(d))
 
         if adx > 50:
             target = self.stage.clamp(opp.x)
@@ -687,14 +1139,20 @@ class Brain:
             return self._start(A.dash(sign(target - bot.x), 10))
 
         shields_a_lot = self.profile.shield_rate() > 0.5 and lv.reads_habits
-        if opp.shielding and adx < 16 and self.drill != "bouclier":
-            return self._start(A.grab())
+        if opp.shielding and self.drill != "bouclier" and self._connects(bot, opp, "grab", d):
+            return self._launch("grab", d, bot, opp)
 
         if adx > 24:
             run = int(max(1, min(12, (adx - 10) / RUN_SPEED)))
             back_ok = not self.stage.near_edge(bot.x - d * 20, 0)
+            # l'aérien d'approche ne vaut que s'il arrive sur lui (saut + dérive ~12 unités avant la hitbox)
+            lunge = replace(bot, x=bot.x + d * 12)
+            aerial_hits = self._connects(lunge, opp, "fair", d)
             options: Dict[str, Option] = {
-                "aerial": (3 * aggr, lambda: A.aerial("toward", d, bot.facing, short=True, drift_dir=d)),
+                "aerial": (3 * aggr if aerial_hits else 0.3 * aggr,
+                           self._tracked("fair", opp, lambda: A.aerial("toward", d, bot.facing, short=True,
+                                                                        drift_dir=d)) if aerial_hits
+                           else (lambda: A.aerial("toward", d, bot.facing, short=True, drift_dir=d))),
                 "dash_grab": (0 if self.drill == "bouclier" else 2 * aggr + (3 if shields_a_lot else 0),
                               lambda: A.dash_grab(d, run)),
                 "wait": (2 * (1 - aggr), lambda: A.idle(6)),
@@ -705,6 +1163,12 @@ class Brain:
                 "jc_usmash": (1.5 if adx < 45 else 0, lambda: A.jc_usmash(d, run)),
                 "taunt": (0.6 if adx > 40 else 0, A.taunt),
             }
+            if self._is_steve(bot) and bot.grounded:
+                # Steve : miner quand il est loin (bois, pierre, fer pour ses coups), wagonnet pour arriver
+                options["mine"] = (3.0 if adx > 55 and self.tick - self._last_mine > 120
+                                   and self._needs_materials(bot) else 0, self._mine_action)
+                options["wagonnet"] = (1.5 if opp.grounded and abs(dy) < 6 and adx < 80
+                                       and self._has(bot, "fer") else 0, lambda: A.minecart(d))
             return self._pick("approche", options, bot, opp)
 
         # proche
@@ -713,16 +1177,25 @@ class Brain:
         pad = self._attack(bot, opp, punish=False) if opp.status in BUSY_STATES else None
         if pad is not None:
             return pad
-        options = {
-            "jab": (2.0, A.jab),
-            "ftilt": (2.0, lambda: A.ftilt(d)),
-            "dtilt": (1.5, lambda: A.dtilt(d)),
-            "grab": (0 if self.drill == "bouclier" else (3.0 if shields_a_lot else 1.5), A.grab),
-            "nair": (2.0, lambda: A.aerial("nair", d, bot.facing, short=True, drift_dir=-d * 0.5)),
-            "double_nair": (2.5, lambda: A.double_nair(d * 0.4)),
-            "ff_dair": (1.5, lambda: A.ff_dair(d)),
-            "jc_usmash": (1.5, lambda: A.jc_usmash(d, 1)),
+        # chaque option n'est gardée que si le coup qu'elle lance VA toucher (sinon c'est un coup dans le vide
+        # qui se fait punir) ; son poids suit aussi son taux de réussite appris contre toi
+        candidates = {
+            "jab": ("jab", 2.0, A.jab),
+            "ftilt": ("ftilt", 2.0, lambda: A.ftilt(d)),
+            "dtilt": ("dtilt", 1.5, lambda: A.dtilt(d)),
+            "grab": ("grab", 0 if self.drill == "bouclier" else (3.0 if shields_a_lot else 1.5), A.grab),
+            "nair": ("nair", 2.0, lambda: A.aerial("nair", d, bot.facing, short=True, drift_dir=-d * 0.5)),
+            "double_nair": ("nair", 2.5, lambda: A.double_nair(d * 0.4)),
+            "ff_dair": ("dair", 1.5, lambda: A.ff_dair(d)),
+            "jc_usmash": ("usmash", 1.5, lambda: A.jc_usmash(d, 1)),
         }
+        options = {name: (w * (0.3 + self._hit_rate(move, opp)), self._tracked(move, opp, build))
+                   for name, (move, w, build) in candidates.items()
+                   if w > 0 and self._connects(bot, opp, move, d)}
+        if not options:
+            # trop loin pour toucher : on avance jusqu'au bout de la portée, sans frapper dans le vide
+            self.doing = "se met à portée"
+            return self._start(A.walk(d, 3))
         return self._pick("proche", options, bot, opp)
 
     def _drill_punish(self, bot: Fighter, opp: Fighter) -> Pad:

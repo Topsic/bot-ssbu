@@ -11,15 +11,18 @@ import ctypes
 import ctypes.wintypes as wt
 import sys
 import time
+from array import array
 from typing import Callable, Iterator, Optional, Tuple
 
-from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, TELEMETRY_MAGIC, GameState,
-                        parse_packet)
+from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, PACKET_V1_SIZE, TELEMETRY_MAGIC,
+                        GameState, parse_packet)
 
 PROCESS_NAMES = ("Ryujinx.exe", "Ryujinx.Ava.exe", "Ryujinx")
 MEM_COMMIT = 0x1000
 READWRITE = {0x04, 0x08, 0x40, 0x80}  # RW, WRITECOPY, EXECUTE_RW, EXECUTE_WRITECOPY
 CHUNK = 16 * 1024 * 1024
+PAGE = 4096
+WS_BATCH = 65536          # pages interrogées par appel (256 Mo de mémoire)
 
 
 class _MBI(ctypes.Structure):
@@ -46,6 +49,9 @@ class RyujinxReader:
         self._k32.VirtualQueryEx.argtypes = [wt.HANDLE, ctypes.c_void_p,
                                              ctypes.POINTER(_MBI), ctypes.c_size_t]
         self._k32.VirtualQueryEx.restype = ctypes.c_size_t
+        self._k32.K32QueryWorkingSetEx.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD]
+        self._k32.K32QueryWorkingSetEx.restype = wt.BOOL
+        self._hint: Optional[int] = None      # où le paquet était la dernière fois
         ctypes.WinDLL("winmm").timeBeginPeriod(1)  # sleeps précis à la milliseconde
 
     # -- connexion --------------------------------------------------------
@@ -78,40 +84,87 @@ class RyujinxReader:
                 break
             address = nxt
 
+    def _resident(self, base: int, size: int) -> Iterator[Tuple[int, int]]:
+        """Morceaux de [base, base+size) réellement présents en RAM.
+
+        Ryujinx réserve des dizaines de Go qu'il ne touche jamais. Les lire coûte très cher et force
+        Windows à leur donner de la vraie mémoire. Le paquet du plugin est réécrit à chaque frame :
+        il est forcément dans une page présente en RAM, donc on ne lit que celles-là."""
+        handle = self.pm.process_handle
+        pages = size // PAGE
+        start = 0
+        while start < pages:
+            n = min(WS_BATCH, pages - start)
+            info = array("Q", bytes(16 * n))
+            first = base + start * PAGE
+            info[0::2] = array("Q", range(first, first + n * PAGE, PAGE))
+            if not self._k32.K32QueryWorkingSetEx(handle, info.buffer_info()[0], 16 * n):
+                yield first, n * PAGE          # impossible de savoir : on lit tout ce morceau
+                start += n
+                continue
+            flags = info[1::2]
+            k = 0
+            while k < n:
+                if not flags[k] & 1:
+                    k += 1
+                    continue
+                run = k
+                while k < n and flags[k] & 1:
+                    k += 1
+                yield first + run * PAGE, (k - run) * PAGE
+            start += n
+
+    def _scan(self, base: int, size: int) -> Optional[int]:
+        offset = 0
+        while offset < size:
+            length = min(CHUNK, size - offset)
+            try:
+                buf = self.pm.read_bytes(base + offset, length)
+            except Exception:
+                buf = b""
+            pos = buf.find(TELEMETRY_MAGIC)
+            while pos != -1:
+                addr = base + offset + pos
+                if self._valid(addr):
+                    return addr
+                pos = buf.find(TELEMETRY_MAGIC, pos + 1)
+            self._scanned += length
+            if offset + length >= size:
+                break
+            offset += length - len(TELEMETRY_MAGIC)  # chevauchement : magic coupé en deux
+        return None
+
     def find_packet(self, progress: Optional[Callable[[str], None]] = None) -> bool:
-        """Cherche le paquet du plugin dans toute la mémoire de Ryujinx (quelques secondes)."""
+        """Cherche le paquet du plugin dans la mémoire utilisée par Ryujinx."""
         if self.pm is None and not self.attach():
             return False
-        scanned = 0
+        if self._hint is not None and self._valid(self._hint):     # même partie, même endroit
+            self.address = self._hint
+            return True
+        self._scanned = 0
         next_report = 512 * 2**20
         for base, size in self._regions():
-            offset = 0
-            while offset < size:
-                length = min(CHUNK, size - offset)
-                try:
-                    buf = self.pm.read_bytes(base + offset, length)
-                except Exception:
-                    offset += length
-                    continue
-                pos = buf.find(TELEMETRY_MAGIC)
-                while pos != -1:
-                    addr = base + offset + pos
-                    if self._valid(addr):
-                        self.address = addr
-                        return True
-                    pos = buf.find(TELEMETRY_MAGIC, pos + 1)
-                scanned += length
-                if progress and scanned >= next_report:
+            for b, sz in self._resident(base, size):
+                addr = self._scan(b, sz)
+                if addr is not None:
+                    self.address = self._hint = addr
+                    return True
+                if progress and self._scanned >= next_report:
                     next_report += 512 * 2**20
-                    progress(f"Recherche du plugin en mémoire... {scanned // 2**20} Mo lus")
-                if offset + length >= size:
-                    break
-                offset += length - len(TELEMETRY_MAGIC)  # chevauchement : magic coupé en deux
+                    progress(f"Recherche du plugin en mémoire... {self._scanned // 2**20} Mo lus "
+                             "(lance un combat)")
         return False
+
+    def _read_packet(self, addr: int) -> bytes:
+        """Le paquet complet ; un ancien plugin a un paquet plus court (on ne lit pas au-delà s'il le faut)."""
+        try:
+            return self.pm.read_bytes(addr, PACKET_SIZE)
+        except Exception:
+            return self.pm.read_bytes(addr, PACKET_V1_SIZE)
 
     def _valid(self, addr: int) -> bool:
         try:
-            data = self.pm.read_bytes(addr, PACKET_SIZE)
+            data = self._read_packet(addr)
         except Exception:
             return False
         return parse_packet(data, self.bot_index) is not None
@@ -121,7 +174,7 @@ class RyujinxReader:
         if self.address is None:
             return None
         try:
-            data = self.pm.read_bytes(self.address, PACKET_SIZE)
+            data = self._read_packet(self.address)
         except Exception:
             self.address = None
             return None

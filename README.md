@@ -12,7 +12,20 @@ Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hit
   - **Coaching adaptatif** : il ajuste son niveau en continu pour rester *juste un peu* meilleur que toi, et **apprend ce qui marche contre toi** pendant que tu joues. Il retient tout d'une session à l'autre.
   - **6 niveaux fixes**, de Débutant à Parfait.
 - **Entraînements ciblés** : remontée (il t'éjecte et garde le rebord), bouclier et parade (il attaque sans arrêt), punition (il fait exprès des attaques risquées).
-- **4 styles** : Équilibré, Agressif, Défensif, Piégeur.
+- **5 styles** : Équilibré, Agressif, Défensif, Piégeur, et **Fou** (dash dance, RAR, double nair, up smash annulé par saut, dair en fast fall, nargue).
+- **Apprend toutes les attaques en les voyant** : pour chaque perso, à quelle frame chaque coup sort et jusqu'où il porte (devant, derrière, en haut, en bas). La fois suivante, il esquive ou met son bouclier dès la 1re frame. Fichier `%APPDATA%\BotSSBU\attaques.json`.
+- **Progresse à chaque match** : tout ce qu'il apprend (ses choix, les attaques, tes habitudes au rebord et en défense, l'historique des matchs) est stocké dans une base de données SQLite, `%APPDATA%\BotSSBU\bot.db`. L'onglet Bilan montre sa progression. Pour repartir de zéro, supprime ce fichier.
+- **Furie anti t-bag** : si tu t'accroupis 3 fois de suite près de lui, il passe instantanément en niveau parfait et intouchable, jusqu'à ce qu'il t'ait pris une vie. Désactivable (« Furie si tu le t-bag »).
+- **Le cerveau du bot** : dans l'onglet Bilan, le bouton « Voir le cerveau du bot » ouvre une page qui montre tout ce qu'il a appris : les persos qu'il connaît, sa progression contre toi, pour chaque perso ses attaques (démarrage, portée, dégâts) et les choix qui marchent ou pas, tes habitudes et l'historique des matchs.
+- **Aucun plafond** : il apprend dans tous les modes, et pour chaque perso adverse séparément (en partant de son expérience générale). Défense, hors-bouclier, projections, punitions, approche, remontée, pièges au rebord : tout s'ajuste à toi. Plus il a joué, plus il exploite ce qui marche ; s'il perd plusieurs matchs d'affilée, il cherche d'autres stratégies au lieu de s'entêter.
+- **2-frame anticipé** : il calcule quand tu vas attraper le rebord et lance son smash bas pour qu'il touche pile dans la fenêtre de 2 frames.
+- **Nouvelle partie automatique, perso au hasard ou perso choisi** : dans les menus, le bot regarde l'écran de Ryujinx. Apprends-lui les menus une fois dans l'onglet **Menus** : va sur chaque écran dans le jeu (résultats, sélection des persos) et clique sur le bouton correspondant, puis marque le curseur du bot et la case « ? » (et les persos que tu veux) sur une capture. Par défaut il prend le perso aléatoire.
+- **Prédit ce qui va le toucher** : pour chaque coup déjà vu, il sait dès la 1re frame s'il va l'atteindre (portée, position, s'il court dedans). Si le coup ne l'atteint pas, il ne se défend pas pour rien et le punit.
+- **Ses coups touchent** : avant de lancer une attaque, il calcule où tu seras quand elle sortira (un smash met ~15 frames, un jab 3) et vérifie que tu seras dans sa portée réelle, mesurée sur son perso. Sinon il ne frappe pas dans le vide : il se place au bout de sa portée d'abord. Chaque coup est ensuite noté « touché » ou « raté » contre ton perso, et il utilise de plus en plus ceux qui touchent.
+- **Steve** : le plugin lit ses ressources (bois, pierre, fer, or, redstone, diamant, terre) et la position exacte de ses blocs posés, les tiens comme les siens, même quand personne n'est dessus. Le bot sait quand un bloc recouvre un rebord, saute par-dessus un mur de blocs, et ne dérègle plus sa carte de la map à cause d'eux. Quand il joue Steve, il remonte en posant un bloc sous lui, recouvre le rebord quand tu es hors de la scène, mine seulement s'il manque de fer ou de quoi faire des blocs, et lance le wagonnet s'il a du fer. Avec un ancien plugin, tout marche sauf la lecture des ressources et des blocs (Vérifications → Réparer).
+- **Ice Climbers** : le bot suit Popo (celui qu'on contrôle) et pas Nana, et il voit aussi les coups de Nana quand c'est toi qui les joues. Il ne fait pas encore de « désynchro » (Nana qui fait autre chose que Popo).
+- **Intouchable** : les coups et les chopes traversent le bot (option du plugin, `Ctrl+Maj+I`).
+- **Reconnaît tous les états du jeu** : invincibilité (il attend qu'elle finisse au lieu de frapper dans le vide), étourdi, enterré, gelé, endormi, avalé, tenu (il martèle pour se libérer, ou te met un smash chargé si c'est toi).
 - **Il connaît les 89 combattants**, avec la qualité de remontée de chacun, et **s'adapte à n'importe quelle map** : il apprend les bords, le sol et les plateformes en quelques secondes.
 - **Il chambre** : t-bag et nargue quand il te prend une vie (désactivable).
 - **Bilan de fin de match** : dégâts, techs ratés, roulades, et tes habitudes repérées, avec des **conseils pour progresser**.
@@ -81,7 +94,7 @@ Si c'est la première fois que ViGEmBus est installé, **redémarre le PC**, sin
 ### Étape 4 : vérifier que tout est bon
 
 1. Double-clique sur **`LANCER_LE_BOT.bat`**. La fenêtre du bot s'ouvre.
-2. En bas, la ligne *Manette* doit afficher **`Manette virtuelle active (Xbox 360 Controller)`**.
+2. En bas, la ligne *Manette* doit afficher **`Manette virtuelle active (XInput Controller)`**.
 3. Ouvre Ryujinx, fais clic droit sur Smash → **Gérer les mods** : **skyline** doit apparaître et être **coché**.
 
 Si les 3 points sont bons, l'installation est finie. Passe à *Jouer contre le bot*.
@@ -106,7 +119,7 @@ Si les 3 points sont bons, l'installation est finie. Passe à *Jouer contre le b
    - clic droit sur Smash → **Gérer les mods** → vérifie que **skyline** est coché ;
    - **Options → Paramètres → Entrées** :
      - **Joueur 1** : ta manette ou ton clavier ;
-     - **Joueur 2** : **`Xbox 360 Controller`** (c'est la manette du bot ; elle n'apparaît que quand la fenêtre du bot est ouverte), type **Pro Controller**. Clique sur *Charger* si les touches sont vides, puis *Sauvegarder*.
+     - **Joueur 2** : **`XInput Controller`** (parfois suivi de « (0) ») (c'est la manette du bot ; elle n'apparaît que quand la fenêtre du bot est ouverte), type **Pro Controller**. Clique sur *Charger* si les touches sont vides, puis *Sauvegarder*.
 4. Lance Smash et va en **Combat**. Au choix des persos, mets la case du joueur 2 sur **Joueur** (pas ORD/CPU). Les boutons *Rejoindre (L+R)*, les flèches et *A* de l'onglet Vérifications te servent à choisir le perso du bot.
 5. Onglet **Jouer** : choisis le mode, puis clique sur **▶ DÉMARRER** et lance le combat. Au début du combat, le bot trouve le plugin et vérifie tout seul quel joueur il contrôle : il bouge un peu à gauche et à droite.
 6. À la fin du match, l'onglet **Bilan** affiche tes stats et des conseils. Tous les bilans sont aussi enregistrés dans `%APPDATA%\BotSSBU\bilans`.
@@ -122,7 +135,13 @@ Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames d
 | `Ctrl+Maj+H` | Human-Like |
 | `Ctrl+Maj+A` | Coaching adaptatif |
 | `Ctrl+Maj+P` | Pause / reprise du bot |
-| `Ctrl+Maj+O` | Afficher / cacher l'overlay |
+| `Ctrl+Maj+O` | Afficher / cacher la barre de contrôle par-dessus le jeu |
+| `Ctrl+Maj+S` | Démarrer / arrêter le bot |
+| `Ctrl+Maj+I` | Intouchable oui / non |
+
+La barre (overlay) a ses propres boutons : ▶/■ démarrer-arrêter, changer de mode, Intouchable. Elle se déplace à la souris.
+
+> Ferme **Ryujinx avant** le bot : fermer le bot débranche sa manette virtuelle, ce qui peut faire planter Ryujinx 1.4.
 
 ## Dépannage
 
@@ -130,8 +149,8 @@ Garde Ryujinx à **60 FPS** (VSync activée) : le bot vit au rythme des frames d
 |---|---|
 | "Manette virtuelle indisponible" | Relance `INSTALLER.bat`, puis redémarre le PC. |
 | "Plugin introuvable" | Le mod **skyline** doit être coché, le jeu en v13.0.x, et un **combat** doit être en cours. Lance `DIAGNOSTIC.bat` pour voir ce que le bot lit. |
-| Je ne trouve pas la manette du bot dans Ryujinx | Elle n'existe **que quand la fenêtre du bot est ouverte**. Ouvre d'abord le bot, puis dans Ryujinx ferme et rouvre *Paramètres → Entrées*. Dans la liste du Joueur 2, choisis **Xbox 360 Controller** (parfois suivi d'un numéro). Si tu as aussi une vraie manette Xbox, il y en aura deux : celle du bot est celle qui disparaît quand tu fermes le bot. Si la fenêtre du bot affiche « Manette virtuelle indisponible », redémarre le PC. |
-| Le bot ne bouge pas | Le joueur 2 doit être réglé sur "Joueur" (pas ORD), et `Xbox 360 Controller` assigné au joueur 2 dans Ryujinx. |
+| Je ne trouve pas la manette du bot dans Ryujinx | Elle n'existe **que quand la fenêtre du bot est ouverte**. Ouvre d'abord le bot, puis dans Ryujinx ferme et rouvre *Paramètres → Entrées*. Dans la liste du Joueur 2, choisis **XInput Controller** (parfois suivi d'un numéro). Si tu as aussi une vraie manette Xbox, il y en aura deux : celle du bot est celle qui disparaît quand tu fermes le bot. Si la fenêtre du bot affiche « Manette virtuelle indisponible », redémarre le PC. |
+| Le bot ne bouge pas | Le joueur 2 doit être réglé sur "Joueur" (pas ORD), et `XInput Controller` assigné au joueur 2 dans Ryujinx. |
 | Attaque et spécial inversés | Dans la fenêtre du bot, passe *Boutons* de `nintendo` à `xbox`. |
 | Le bot joue le mauvais perso (toi !) | Laisse *Le bot joue en* sur « Détection automatique », ou choisis le bon numéro. |
 | Le bot ne remonte pas / ne bouge pas quand il est éjecté | Presque toujours : la manette du bot n'est pas assignée au Joueur 2 dans Ryujinx (la fenêtre du bot affiche alors ⚠ en haut de l'onglet Jouer). Si tout est vert et qu'il ne remonte quand même pas, envoie `%APPDATA%\BotSSBU\trace.csv` : c'est la « boîte noire » des 2 dernières minutes (ce que le bot voit et appuie à chaque frame). |

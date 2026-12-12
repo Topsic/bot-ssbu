@@ -20,7 +20,12 @@ from .dda import DifficultyController
 from .difficulty import HUMAN, LEVELS, get_level, interpolate
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
 from .learner import OptionLearner
-from .paths import LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
+from collections import Counter
+
+from .attackbook import AttackBook
+from .database import open_database
+from .paths import MENUS_FILE
+from .paths import ATTACKS_FILE, LEARNER_FILE, REPORTS_DIR, TRACE_FILE, log_error, user_dir
 from .settings import Settings
 from .stats import MatchStats
 
@@ -40,10 +45,23 @@ class Status:
     bot_char: str = ""
     opp_char: str = ""
     bot_player: int = 0
+    bot_resources: str = ""      # Steve : ses ressources, lues par le plugin
     opponent_habits: str = ""
     learned: int = 0
+    attacks_known: int = 0
+    learning_state: str = ""
     last_report: str = ""
     frames: int = 0
+
+
+def resources_text(materials) -> str:
+    """Ressources de Steve, en court : de quoi faire des blocs d'abord, c'est ce qui le fait remonter."""
+    if not materials:
+        return ""
+    blocks = materials.get("terre", 0) + materials.get("bois", 0) + materials.get("pierre", 0)
+    parts = [f"blocs {blocks}", f"fer {materials.get('fer', 0)}"]
+    parts += [f"{k} {materials[k]}" for k in ("or", "diamant") if materials.get(k)]
+    return " · ".join(parts)
 
 
 def level_for(settings: Settings, skill: float):
@@ -66,8 +84,18 @@ class BotRunner:
         self.gamepad = gamepad
         self.status = Status()
         self.dda = DifficultyController()
-        self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
-        self.brain = Brain(level_for(settings, self.dda.skill))
+        # tout ce que le bot apprend vit dans une base SQLite (repli sur les fichiers JSON si elle échoue)
+        self.db = open_database(user_dir())
+        if self.db is not None:
+            self.db.import_json(user_dir() / LEARNER_FILE, user_dir() / ATTACKS_FILE)
+            self.learner = self.db.load_learner()
+            self.attacks = self.db.load_attacks()
+        else:
+            self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
+            self.attacks = AttackBook.load(user_dir() / ATTACKS_FILE)
+        self.brain = Brain(level_for(settings, self.dda.skill), attacks=self.attacks)
+        self._seed_habits()
+        self._adapt_learning()
         self.apply_settings()
         self.stats = MatchStats()
         self._reader_factory = reader_factory
@@ -87,8 +115,11 @@ class BotRunner:
         self.brain.style = s.style
         self.brain.drill = s.drill if s.mode == "entrainement" else None
         self.brain.taunt = s.taunt
-        self.brain.intangible = s.intangible
-        self.brain.learner = self.learner if (s.learning and s.mode in ("god", "coaching")) else None
+        if not self.brain.rage:
+            self.brain.intangible = s.intangible
+        self.brain.punish_tbag = s.punish_tbag
+        # il apprend dans tous les modes (le Coaching garde son équilibrage, mais apprend quand même)
+        self.brain.learner = self.learner if s.learning else None
         self.status.level_label = self.brain.level.label
 
     def toggle_pause(self) -> None:
@@ -113,9 +144,31 @@ class BotRunner:
         self.status.running = False
         self.status.message = "Arrêté"
 
+    def _adapt_learning(self) -> None:
+        if self.db is None:
+            return
+        results = [r[3] for r in self.db.recent_matches(5)]
+        self.status.learning_state = self.learner.adapt(results)
+
+    def _seed_habits(self) -> None:
+        if self.db is not None:
+            self.brain.habit_seed = self.db.load_habits()
+            self.brain.profile.ledge.clear()
+            self.brain.profile.defense.clear()
+            self.brain.profile.ledge.update(self.brain.habit_seed.get("rebord", {}))
+            self.brain.profile.defense.update(self.brain.habit_seed.get("defense", {}))
+
     def _save_learning(self) -> None:
+        if self.db is not None:
+            try:
+                self.db.save_learner(self.learner)
+                self.db.save_attacks(self.attacks)
+                return
+            except Exception:
+                log_error("sauvegarde dans la base")
         try:
             self.learner.save(user_dir() / LEARNER_FILE)
+            self.attacks.save(user_dir() / ATTACKS_FILE)
         except OSError:
             pass
 
@@ -164,6 +217,7 @@ class BotRunner:
             st.running = False
             return
 
+        last_combat_time = time.monotonic()
         last_fps_time = time.perf_counter()
         frames_since = 0
         idle_sent = False
@@ -186,6 +240,11 @@ class BotRunner:
                     self.brain.reset()
 
                 state = reader.wait_next_frame(timeout=0.25)
+                if state is None and self.stats.frames > 0 and time.monotonic() - last_combat_time > 2.5:
+                    # le jeu n'envoie plus de frames : le match est fini (écran des résultats)
+                    if self._end_match():
+                        self._after_match(reader)
+                    continue
                 if state is None or st.paused:
                     if not idle_sent:
                         self.gamepad.send(NEUTRAL)
@@ -198,9 +257,11 @@ class BotRunner:
                 idle_sent = False
 
                 if not state.in_match:
-                    self._end_match()
+                    if self._end_match():
+                        self._after_match(reader)
                     st.message = "Hors combat"
                     continue
+                last_combat_time = time.monotonic()
                 if not self._slot_known:
                     self._detect_slot(reader)
                     continue
@@ -213,7 +274,8 @@ class BotRunner:
                 self._record(state, pad)
                 self.stats.observe(state)
                 if self.stats.finished:
-                    self._end_match()
+                    if self._end_match():
+                        self._after_match(reader)
 
                 frames_since += 1
                 st.frames += 1
@@ -232,8 +294,10 @@ class BotRunner:
                 st.bot_stocks, st.opp_stocks = state.bot.stocks, state.opp.stocks
                 st.bot_char, st.opp_char = self.brain.char.name, self.brain.opp_char.name
                 st.bot_player = self.bot_index + 1
+                st.bot_resources = resources_text(state.bot.materials)
                 st.opponent_habits = self.brain.profile.summary()
                 st.learned = self.learner.updates
+                st.attacks_known = len(self.attacks)
         except Exception as exc:  # on affiche l'erreur au lieu de planter en silence
             log_error("boucle du bot")
             st.message = f"Erreur : {type(exc).__name__}: {exc}  (détails : %APPDATA%\\BotSSBU\\erreurs.log)"
@@ -253,7 +317,7 @@ class BotRunner:
 
     def _sync_commands(self, reader, frame: int) -> None:
         """Envoie au plugin l'ordre « intangible » pour le bot (et jamais pour toi)."""
-        want = (self.bot_index, self.settings.intangible and self._slot_known)
+        want = (self.bot_index, (self.settings.intangible or self.brain.rage) and self._slot_known)
         # on réécrit aussi toutes les 2 s : le jeu a pu être relancé entre-temps
         if want == self._commands_sent and frame % 120:
             return
@@ -286,16 +350,52 @@ class BotRunner:
             return None
         return path
 
-    def _end_match(self) -> None:
+    def _after_match(self, reader) -> None:
+        """Nouvelle partie automatique (et perso au hasard) si l'option est cochée."""
+        if not self.settings.auto_rematch:
+            return
+        from .menus import MenuPilot
+        last = reader.read()
+        end_frame = last.frame if last else -1
+
+        def new_match_started() -> bool:
+            s = reader.read()
+            return s is not None and s.in_match and s.frame > end_frame + 5
+
+        pilot = MenuPilot(self.gamepad, self._stop.is_set, lambda m: setattr(self.status, "message", m))
+        from .screen import MenuKnowledge
+        knowledge = MenuKnowledge.load(user_dir() / MENUS_FILE)
+        if knowledge.ready():
+            # il a appris les menus : il regarde l'écran et sait où il est
+            pilot.navigate(knowledge, self.settings.char_choice, new_match_started)
+            return
+        if self.settings.char_choice:
+            self.status.message = ("Il garde son perso : montre-lui les menus (onglet Menus) "
+                                   "pour qu'il choisisse le sien")
+        path = self.settings.random_path if self.settings.random_char else []
+        pilot.new_game(path, new_match_started)
+
+    def _end_match(self) -> bool:
+        """Termine le match en cours : bilan, apprentissage. Renvoie True si c'était un vrai match."""
         if self.stats.frames < 600:      # moins de 10 s : pas un vrai match
             self.stats = MatchStats()
-            return
+            return False
         self.save_trace()
         report = self.stats.report()
         try:
             self.stats.save(user_dir() / REPORTS_DIR)
         except OSError:
             pass
+        if self.db is not None:
+            try:
+                self.db.add_match(self.stats, report, self.brain.level.label)
+                prof, seed = self.brain.profile, self.brain.habit_seed
+                self.db.add_habits("rebord", prof.ledge - Counter(seed.get("rebord", {})))
+                self.db.add_habits("defense", prof.defense - Counter(seed.get("defense", {})))
+                self._seed_habits()
+                self._adapt_learning()
+            except Exception:
+                log_error("enregistrement du match")
         self.status.last_report = report
         if self._on_report:
             self._on_report(report)
@@ -303,3 +403,4 @@ class BotRunner:
         self._save_learning()
         if self.settings.slot == "auto":
             self._slot_known = False      # au prochain match, on revérifie qui est le bot
+        return True

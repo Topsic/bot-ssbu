@@ -29,7 +29,8 @@ def run_collect(brain: Brain, bot: Fighter, opp: Fighter, frames: int):
 # --- format binaire partagé avec le plugin ------------------------------------
 def test_packet_size_matches_plugin_layout():
     # en-tête 20 + stage 36+6*16 + 2 combattants * (80 + hurtbox 16 + 4 hitboxes * 40)
-    assert PACKET_SIZE == 20 + (36 + 6 * 16) + 2 * (80 + 16 + 4 * 40)
+    v1 = 20 + (36 + 6 * 16) + 2 * (80 + 16 + 4 * 40)
+    assert PACKET_SIZE == v1 + 2 * (8 + 8 * 12)        # + ressources et blocs de Steve (version 2)
 
 
 def test_packet_roundtrip_and_slot_choice():
@@ -100,8 +101,10 @@ def test_punishes_landing_lag_with_grab():
 
 def test_kills_with_smash_at_high_percent():
     brain = Brain(PERFECT, seed=1)
-    pad = run(brain, Fighter(x=0.0), Fighter(x=8.0, status=S.LANDING_ATTACK_AIR, percent=160))
-    assert pad.cx > 0 or pad.cy > 0
+    run(brain, Fighter(x=0.0), Fighter(x=8.0, status=S.LANDING_ATTACK_AIR, percent=160))
+    assert brain.action and brain.action.name.startswith("smash")
+    pads = brain.action.frames
+    assert any((p.a and (abs(p.lx) == 1 or p.ly == -1)) or p.cy > 0 for p in pads)   # smash bien tapé
 
 
 def test_recovers_toward_stage_with_jump_then_up_b():
@@ -139,7 +142,8 @@ def test_two_frame_punish_at_ledge():
                                                 status=S.CLIFF_WAIT)))
     pad = run(brain, Fighter(x=58.0, facing=1),
               Fighter(x=72.0, y=-5, grounded=False, status=S.CLIFF_CATCH_MOVE, two_frame=True))
-    assert pad.cy < 0  # smash bas
+    assert brain.action and brain.action.name.startswith("smash bas")
+    assert any(p.a and p.ly == -1 for p in brain.action.frames)
 
 
 def test_never_runs_off_stage_in_neutral():
