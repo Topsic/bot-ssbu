@@ -75,7 +75,8 @@ def _ema(old: float, new: float, w: float) -> float:
 
 
 class PhysicsTracker:
-    """Mesure la physique du perso du bot à chaque frame, sans rien demander au joueur."""
+    """Mesure la physique des persos à chaque frame (le sien et celui de l'adversaire : who = 0 / 1),
+    sans rien demander au joueur."""
 
     def __init__(self, store: Optional[Dict[int, Dict]] = None) -> None:
         self.chars: Dict[int, CharPhysics] = {}
@@ -84,8 +85,8 @@ class PhysicsTracker:
                 self.chars[int(kind)] = CharPhysics.from_dict(d)
             except TypeError:
                 pass
-        self._prev: Optional[Fighter] = None
-        self._up_b: Optional[Dict] = None       # haut+B en cours de mesure
+        self._prevs: Dict[int, Fighter] = {}
+        self._up_bs: Dict[int, Dict] = {}       # haut+B en cours de mesure, par joueur
 
     def get(self, kind: int) -> CharPhysics:
         if kind not in self.chars:
@@ -95,10 +96,11 @@ class PhysicsTracker:
     def export(self) -> Dict[int, Dict]:
         return {k: p.to_dict() for k, p in self.chars.items() if p.samples > 0}
 
-    def observe(self, f: Fighter) -> None:
-        prev, self._prev = self._prev, f
+    def observe(self, f: Fighter, who: int = 0) -> None:
+        prev = self._prevs.get(who)
+        self._prevs[who] = f
         p = self.get(f.kind)
-        self._watch_up_b(f, prev, p)
+        self._watch_up_b(f, prev, p, who)
         # saut depuis le sol : saut court ou complet selon la vitesse de départ
         if prev is not None and f.status == S.JUMP and prev.status != S.JUMP and f.vy > 0.8:
             if f.vy > (p.sh_speed + p.fh_speed) / 2:
@@ -130,11 +132,11 @@ class PhysicsTracker:
             p.dj_speed = _ema(p.dj_speed, f.vy, 0.4)
             p.samples += 1
 
-    def _watch_up_b(self, f: Fighter, prev: Optional[Fighter], p: CharPhysics) -> None:
+    def _watch_up_b(self, f: Fighter, prev: Optional[Fighter], p: CharPhysics, who: int = 0) -> None:
         if f.status == S.SPECIAL_HI and (prev is None or prev.status != S.SPECIAL_HI) and not f.grounded:
-            self._up_b = {"x": f.x, "y": f.y, "peak": f.y, "dx": 0.0, "t": 0, "peak_t": 0}
+            self._up_bs[who] = {"x": f.x, "y": f.y, "peak": f.y, "dx": 0.0, "t": 0, "peak_t": 0}
             return
-        m = self._up_b
+        m = self._up_bs.get(who)
         if m is None:
             return
         m["t"] += 1
@@ -148,7 +150,7 @@ class PhysicsTracker:
             rise = m["peak"] - m["y"]
             if rise > p.up_b_rise and not f.in_hitstun:
                 p.up_b_rise = _ema(p.up_b_rise, rise, 0.5)
-            self._up_b = None
+            self._up_bs.pop(who, None)
         elif finished:
             rise = m["peak"] - m["y"]
             if rise > 3:
@@ -158,7 +160,7 @@ class PhysicsTracker:
                 p.up_b_frames = int(round(_ema(p.up_b_frames, max(6, m["peak_t"]), w)))
                 p.up_b_n += 1
                 p.samples += 1
-            self._up_b = None
+            self._up_bs.pop(who, None)
 
 
 # --------------------------------------------------------------------- simulation

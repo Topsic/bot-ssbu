@@ -153,6 +153,7 @@ class Brain:
         self._last_opp_stocks: Optional[int] = None
         self._recovery_plan: Optional[str] = None
         self._side_b_used = False
+        self._opp_side_b_used = False
         self._block_used = False          # Steve : un seul bloc par saut, rechargé en touchant le sol
         self._ledge_block_at = -9999      # Steve : dernier bloc posé sur le rebord
         self._last_mine = -9999
@@ -185,6 +186,12 @@ class Brain:
         result = self.rng.random() < chance
         self._rolls[key] = (episode, result)
         return result
+
+    def _do(self, action: Action, label: str) -> Pad:
+        """Lance l'action et affiche pourquoi (le nom de l'action seul ne dit pas l'intention)."""
+        pad = self._start(action)
+        self.doing = label
+        return pad
 
     def _start(self, action: Action) -> Pad:
         self.action = action
@@ -287,6 +294,11 @@ class Brain:
         self.stage.observe(bot)
         self.stage.observe(real_opp)
         self.physics.observe(bot)
+        self.physics.observe(real_opp, who=1)   # sa physique à lui : pour prévoir sa remontée
+        if real_opp.grounded or real_opp.on_ledge:
+            self._opp_side_b_used = False
+        elif real_opp.status == S.SPECIAL_S:
+            self._opp_side_b_used = True
         self.attacks.observe(real_opp)      # apprend les attaques de l'adversaire...
         self.attacks.observe(bot)           # ...et celles de son propre perso
         self.char = profile(bot.kind)
@@ -679,6 +691,20 @@ class Brain:
                              self._side_b_ok(bot), margin=self._recovery_margin(bot) + 4,
                              after=after, drift=drift)
 
+    def _opp_recovery(self, opp: Fighter) -> Optional[PH.Advice]:
+        """Sa remontée simulée avec sa physique mesurée : peut-il revenir, et par où (rebord / scène) ?
+        None : il n'est pas hors de la scène en train de revenir."""
+        if (opp.grounded or opp.on_ledge or opp.in_hitstun or opp.status in S.LEDGE
+                or not self.stage.offstage(opp, margin=4)):
+            return None
+        side = self.stage.side(opp.x)
+        side_b = bool(self.opp_char.side_b) and not self._opp_side_b_used
+        body = PH.body_of(opp, side_b)
+        if opp.helpless or opp.status == S.SPECIAL_HI:
+            body.jumps, body.up_b, body.side_b = 0, False, False
+        return PH.advise(body, self.physics.get(opp.kind), self.stage.ledge_x(side), self.stage.floor,
+                         side, "any", margin=0)
+
     # ----------------------------------------------------------- défense
     def _threat(self, bot: Fighter, opp: Fighter, horizon: int) -> Optional[int]:
         """Dans combien de frames une hitbox adverse touche le bot (None = pas de danger).
@@ -734,6 +760,14 @@ class Brain:
             known = self.attacks.threat(bot, opp)
             if known is not None:
                 if known > horizon:
+                    esc = self._escape_frames(bot, opp)
+                    if (esc is not None and esc > horizon and known <= esc + 2 and known >= esc
+                            and not self.stage.near_edge(bot.x + sign(bot.x - opp.x) * 20, 0)
+                            and not (bot.status in BUSY_STATES and bot.frames_left_in_move > 1)
+                            and self._roll("defend", lv.defend_chance, hash((opp.status, self.tick // 45)))):
+                        # juste le temps de sortir de sa portée : on part maintenant
+                        self.action = None
+                        return self._do(A.dash(sign(bot.x - opp.x), int(esc) + 2), "recule hors du coup")
                     self._calm_frames += 1
                     return None              # pas encore : on se défendra pile au bon moment
                 t = known
@@ -779,6 +813,12 @@ class Brain:
                                else A.spot_dodge())
         if lv.parry and bot.shielding and t is not None and t <= 3:
             return self._start(A.parry())
+        escape = self._escape_frames(bot, opp)
+        back_ok = not self.stage.near_edge(bot.x + away * 20, 0)
+        if (escape is not None and t is not None and t >= escape and back_ok and not bot.shielding
+                and self.learner is None):
+            # on a le temps de sortir de sa portée : il frappe dans le vide, et on le punit
+            return self._do(A.dash(away, int(escape) + 2), "recule hors du coup")
         if (self.learner is not None and not bot.shielding and t is not None
                 and opp.status not in S.SMASH_CHARGE):
             # quelle défense marche contre CETTE attaque de CE perso ? (appris au fil des matchs)
@@ -788,6 +828,8 @@ class Brain:
                 "esquive": (1.5 if t <= 4 else 0.0, A.spot_dodge),
                 "roulade": (1.0 if roll_ok else 0.0, lambda: A.roll(away)),
                 "saut": (0.8 if t >= 4 else 0.0, lambda: A.jump(away)),
+                "recule": (3.5 if escape is not None and t >= escape and back_ok else 0.0,
+                           lambda: A.dash(away, int(escape or 0) + 2)),
             }
             shot = not opp.hitboxes and bool(self.opp_shots)
             if shot:
@@ -798,6 +840,18 @@ class Brain:
             return self._pick("defense:projectile" if shot else f"defense:{opp.status}", options, bot, opp)
         self.doing = "bouclier"
         return Pad(shield=True)
+
+    def _escape_frames(self, bot: Fighter, opp: Fighter) -> Optional[float]:
+        """Frames de course pour sortir de la portée de son attaque en cours (attaque déjà vue).
+        None : attaque inconnue, ou chargée (elle part quand il veut)."""
+        info = self.attacks.get(opp.kind, opp.status)
+        if info is None or opp.status in S.SMASH_CHARGE or not bot.grounded:
+            return None
+        rel = (bot.x - opp.x) * (opp.facing or 1.0)
+        if rel < 0:
+            return None                               # derrière lui
+        need = info.front + HURT_RADIUS + 3 + abs(opp.vx) * 4 - rel
+        return 1.0 + max(0.0, need) / RUN_SPEED
 
     def _vs_smash_charge(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
         """L'adversaire charge un smash : il est immobile et vulnérable, mais le coup part à tout moment."""
@@ -1169,19 +1223,46 @@ class Brain:
         if opp.status in (S.CLIFF_CLIMB, S.CLIFF_ESCAPE, S.CLIFF_ATTACK, S.CLIFF_JUMP1):
             return None
 
+        # sa remontée, simulée avec sa physique : où et comment va-t-il revenir ?
+        rec = self._opp_recovery(opp)
+        spent = not opp.up_b_available and opp.jumps_left == 0
+        if rec is not None and not rec.safe and (spent or self.physics.get(opp.kind).up_b_n > 0):
+            # il ne peut plus revenir : sortir le chercher, c'est risquer sa vie pour rien
+            stand_x = edge_x - side * 10
+            if abs(bot.x - stand_x) > 6:
+                return self._do(A.walk(sign(stand_x - bot.x), 3), "le laisse tomber (il ne revient pas)")
+            self.doing = "le laisse tomber (il ne revient pas)"
+            return NEUTRAL
+        if rec is not None and rec.plan is not None and rec.plan.via == "scène":
+            # il revient par le haut : on l'attend là où il va se poser, prêt à punir l'atterrissage
+            land_x = edge_x - side * 14
+            if abs(bot.x - land_x) > 6:
+                return self._do(A.dash(sign(land_x - bot.x), 3), "attend ton atterrissage")
+
         stand_x = edge_x - side * 8
-        if abs(bot.x - stand_x) > 6:
+        if (rec is None or rec.plan is None or rec.plan.via != "scène") and abs(bot.x - stand_x) > 6:
             self.doing = "se place au rebord"
             return self._start(A.dash(sign(stand_x - bot.x), 3))
 
-        dx = abs(opp.x - edge_x)
-        dy = opp.y - self.stage.floor
-        if dx < 22 and -22 < dy < 2:
-            return self._start(A.dsmash())                  # frappe sous le rebord
-        if dx < 28 and 0 <= dy < 25 and chance > 0.5 and self._can_return(
-                replace(bot, grounded=False, vy=0.0), after=20, drift=side):
-            return self._start(A.aerial("toward", side, bot.facing, short=True, drift_dir=0.0,
-                                        fastfall=False))
+        kill = opp.percent >= self._kill_percent(opp)
+        # sous le rebord ou juste devant : un coup au sol qui VA le toucher (sa chute est prévue)
+        pad = self._choose_hit(bot, opp, {"dsmash": 2.5, "dtilt": 2.0, "ftilt": 1.5,
+                                          "fsmash": 3.0 if kill else 0.5}, side)
+        if pad is not None:
+            self.doing = "frappe au rebord"
+            return pad
+        # sortir le frapper en l'air : seulement si le coup touche ET qu'on peut revenir ensuite
+        if chance > 0.5 and self._can_return(replace(bot, grounded=False, vy=0.0), after=20, drift=side):
+            for jump in ("short", "full"):
+                ok = [m for m in ("fair", "nair", "bair", "dair")
+                      if hc.will_connect(self.attacks, bot, opp, m, side, self.stage.floor, jump=jump,
+                                         phys=self._phys(bot), drift=side * 0.5)
+                      and (m != "bair" or bot.facing == -side) and (m != "fair" or bot.facing == side)]
+                if ok:
+                    move = max(ok, key=lambda m: self.KILL_BASE.get(m, 1.0))
+                    self.hits.launched(move, self.tick, opp, hc.reach_of(self.attacks, bot.kind, move).startup)
+                    return self._do(self._move_action(move, side, bot, jump=jump, drift=side * 0.5),
+                                    f"sort le frapper ({move})")
         if bot.facing != side:
             return Pad(lx=0.3 * side)                       # se tourner vers le vide
         self.doing = "attend la remontée"
@@ -1428,8 +1509,7 @@ class Brain:
             back_ok = not self.stage.near_edge(bot.x - d * 18, 0)
             if adx < zone and back_ok and SP.own_reach(self.attacks, bot.kind) < zone - 2:
                 # il touche plus loin que nous : avancer à pied dans sa portée, c'est se faire frapper
-                self.doing = "sort de ta portée"
-                return self._start(A.dash(-d, 4))
+                return self._do(A.dash(-d, 4), "sort de ta portée")
             # trop loin pour toucher : on avance jusqu'au bout de la portée, sans frapper dans le vide
             self.doing = "se met à portée"
             return self._start(A.walk(d, 3))
@@ -1460,8 +1540,7 @@ class Brain:
                 self.doing = "anti-air"
                 return pad
             if back_ok and adx < zone + 8:
-                self.doing = "recule hors de ton aérien"
-                return self._start(A.dash(-d, 5))
+                return self._do(A.dash(-d, 5), "recule hors de ton aérien")
             return None
 
         if not opp.grounded or abs(dy) > 8 or opp.status in BUSY_STATES:
@@ -1477,14 +1556,12 @@ class Brain:
                 return pad
             soon = SP.frames_until_inside(bot, opp, zone)
             if soon is not None and soon < 8 and back_ok:
-                self.doing = "recule devant ta course"
-                return self._start(A.dash(-d, 4))
+                return self._do(A.dash(-d, 4), "recule devant ta course")
             return None
 
         # 3. dans sa portée sans pouvoir frapper le premier : on en sort
         if adx < zone and mine < zone - 2 and back_ok:
-            self.doing = "sort de ta portée"
-            return self._start(A.dash(-d, 4))
+            return self._do(A.dash(-d, 4), "sort de ta portée")
 
         # 4. juste à l'extérieur de sa portée : on attend qu'il se découvre, on le provoque, ou on y va
         if zone <= adx < zone + SP.BAND and adx > mine - 2:
@@ -1496,8 +1573,9 @@ class Brain:
                 "avance": (1.2 * aggr, lambda: A.walk(d, 4)),
                 "bouclier": (0.4, lambda: A.shield(8)),
             }
+            pad = self._pick("limite", options, bot, opp)
             self.doing = "à la limite de ta portée"
-            return self._pick("limite", options, bot, opp)
+            return pad
         return None
 
     def _drill_punish(self, bot: Fighter, opp: Fighter) -> Pad:
