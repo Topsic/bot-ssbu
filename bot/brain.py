@@ -119,6 +119,7 @@ class Brain:
         if getattr(self, "rage", False):
             self._end_rage()
         self.rage = False                # furie : déclenchée quand l'adversaire le t-bag
+        self.opp_shots = []              # projectiles adverses (plugin récent, option activée)
         self.punish_tbag = getattr(self, "punish_tbag", True)
         self._squats: Deque[int] = deque(maxlen=8)
         self.hits = hc.HitTracker()      # chaque coup lancé : touché ou raté ?
@@ -277,6 +278,7 @@ class Brain:
         self.tick += 1
         bot = state.bot
         real_opp = state.opp
+        self.opp_shots = list(getattr(state, "opp_projectiles", None) or [])
         self.history.append(real_opp)
         self.stage.set_blocks(bot.blocks + real_opp.blocks,
                               known=bot.materials is not None or real_opp.materials is not None)
@@ -678,7 +680,8 @@ class Brain:
 
     # ----------------------------------------------------------- défense
     def _threat(self, bot: Fighter, opp: Fighter, horizon: int) -> Optional[int]:
-        """Dans combien de frames une hitbox adverse touche le bot (None = pas de danger)."""
+        """Dans combien de frames une hitbox adverse touche le bot (None = pas de danger).
+        Les projectiles comptent aussi : chacun file à sa propre vitesse."""
         rel_vx = opp.vx - bot.vx
         rel_vy = opp.vy - bot.vy
         points = [(bot.x, bot.y + 2), (bot.x, bot.y + 7), (bot.x, bot.y + 12)]
@@ -688,7 +691,21 @@ class Brain:
                 for px, py in points:
                     if _seg_dist(px, py, h.x1 + ox, h.y1 + oy, h.x2 + ox, h.y2 + oy) <= h.radius + HURT_RADIUS:
                         return t
-        return None
+        return self._projectile_threat(bot, horizon)
+
+    def _projectile_threat(self, bot: Fighter, horizon: int) -> Optional[int]:
+        """Dans combien de frames un projectile adverse touche le bot (None = aucun)."""
+        best: Optional[int] = None
+        for p in self.opp_shots:
+            # entre deux frames un projectile rapide fait un bond : on teste le segment parcouru
+            vx, vy = p.vx - bot.vx, p.vy - bot.vy
+            for t in range(horizon + 1):
+                x1, y1 = p.x + vx * t, p.y + vy * t
+                x2, y2 = x1 + vx, y1 + vy
+                if any(_seg_dist(bot.x, bot.y + h, x1, y1, x2, y2) <= p.radius + HURT_RADIUS for h in (2, 7, 12)):
+                    best = t if best is None else min(best, t)
+                    break
+        return best
 
     def _startup_threat(self, bot: Fighter, opp: Fighter) -> bool:
         """L'adversaire a lancé une attaque (pas encore de hitbox) et le bot est à portée."""
@@ -771,7 +788,13 @@ class Brain:
                 "roulade": (1.0 if roll_ok else 0.0, lambda: A.roll(away)),
                 "saut": (0.8 if t >= 4 else 0.0, lambda: A.jump(away)),
             }
-            return self._pick(f"defense:{opp.status}", options, bot, opp)
+            shot = not opp.hitboxes and bool(self.opp_shots)
+            if shot:
+                # un projectile au ras du sol se saute ; plus haut, le bouclier
+                low = any(p.y - bot.y < 8 for p in self.opp_shots)
+                options["saut"] = (2.0 if low and t >= 4 else 0.0, lambda: A.jump(0.0))
+                options["roulade"] = (0.3 if options["roulade"][0] else 0.0, options["roulade"][1])
+            return self._pick("defense:projectile" if shot else f"defense:{opp.status}", options, bot, opp)
         self.doing = "bouclier"
         return Pad(shield=True)
 

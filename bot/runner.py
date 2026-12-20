@@ -333,8 +333,9 @@ class BotRunner:
             st.running = False
 
     def _sync_commands(self, reader, frame: int) -> None:
-        """Envoie au plugin l'ordre « intangible » pour le bot (et jamais pour toi)."""
-        want = (self.bot_index, (self.settings.intangible or self.brain.rage) and self._slot_known)
+        """Envoie au plugin l'ordre « intangible » pour le bot (et jamais pour toi), et la lecture des projectiles."""
+        want = (self.bot_index, (self.settings.intangible or self.brain.rage) and self._slot_known,
+                bool(self.settings.projectiles))
         # on réécrit aussi toutes les 2 s : le jeu a pu être relancé entre-temps
         if want == self._commands_sent and frame % 120:
             return
@@ -342,6 +343,9 @@ class BotRunner:
         if setter is None:
             return
         ok = setter(self.bot_index, want[1]) and setter(1 - self.bot_index, False)
+        shots = getattr(reader, "set_read_projectiles", None)
+        if shots is not None:
+            ok = shots(want[2]) and ok
         self._commands_sent = want if ok else None
 
     def _record(self, state, pad: Pad) -> None:

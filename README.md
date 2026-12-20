@@ -21,6 +21,7 @@ Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hit
 - **Remontée calculée, plus de morts bêtes** : le bot mesure la physique de son perso en jouant (gravité, vitesse de chute, vitesse en l'air, double saut, distance réelle de son haut+B) et la garde d'un match à l'autre. Hors de la scène, il simule frame par frame toutes les façons de revenir et garde son double saut et son haut+B jusqu'au dernier moment sûr. Il ne lance plus un aérien ou un lâcher de rebord s'il ne peut pas revenir après, et il abandonne un aérien commencé s'il n'a plus le temps de rentrer. DI de survie perpendiculaire à l'éjection.
 - **Vrais combos** : quand tu es touché, il compte les frames de hitstun qui te restent et ne choisit que des suites qui sortent AVANT que tu puisses agir (coups au sol, aériens en saut court ou complet, attaque en course), là où tu seras vraiment (ton éjection ralentit à chaque frame). À % de kill, il prend le coup qui tue. Si aucune suite ne touche, il se place sous ta trajectoire au lieu de frapper dans le vide.
 - **Punition garantie** : quand tu rates un coup, il ne punit qu'avec ce qui arrive avant la fin de ton lag (course comprise). Sinon il reste à sa place au lieu de courir dans ton bouclier.
+- **Voit les projectiles (expérimental)** : avec l'option « Voit les projectiles » (onglet des réglages), le plugin lit chaque objet lancé qui a une hitbox (boule de feu, flèche, bombe...) : position, vitesse, taille, dégâts. Le bot calcule quand il va le toucher, puis met son bouclier (parade parfaite en niveau parfait) ou saute ceux qui arrivent au ras du sol. Il apprend quelle défense marche le mieux. L'option est désactivée par défaut : si Smash plante avec, décoche-la, tout le reste marche pareil. Il faut le nouveau plugin (Vérifications → Réparer).
 - **2-frame anticipé** : il calcule quand tu vas attraper le rebord et lance son smash bas pour qu'il touche pile dans la fenêtre de 2 frames.
 - **Nouvelle partie automatique, perso au hasard ou perso choisi** : dans les menus, le bot regarde l'écran de Ryujinx. Apprends-lui les menus une fois dans l'onglet **Menus** : va sur chaque écran dans le jeu (résultats, sélection des persos) et clique sur le bouton correspondant, puis marque le curseur du bot et la case « ? » (et les persos que tu veux) sur une capture. Par défaut il prend le perso aléatoire.
 - **Prédit ce qui va le toucher** : pour chaque coup déjà vu, il sait dès la 1re frame s'il va l'atteindre (portée, position, s'il court dedans). Si le coup ne l'atteint pas, il ne se défend pas pour rien et le punit.
@@ -40,8 +41,8 @@ Le bot lit l'état exact du combat dans la RAM du jeu : positions, dégâts, hit
   - onglet **Vérifications**, avec un bouton *Réparer* sur chaque problème.
 
 > **God Mode, ça veut dire zéro erreur d'exécution et zéro temps de réaction.**
-> Il ne connaît que les stratégies programmées dans `bot/brain.py`. Par exemple, le plugin ne lit pas encore
-> les projectiles, donc le bot ne les voit pas. Ce n'est pas un dieu, mais il ne rate rien de ce qu'il sait faire.
+> Il ne connaît que les stratégies programmées dans `bot/brain.py`. Ce n'est pas un dieu, mais il ne rate
+> rien de ce qu'il sait faire.
 
 ## Le plus simple : la version .exe
 

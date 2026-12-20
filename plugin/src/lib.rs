@@ -91,7 +91,11 @@ const HIT_STATUS_NORMAL: i32 = 0x0;
 // STRUCTURES C-PACKED IDENTIQUES À RYUJINX_READER.PY (PYMEM ZERO-COPY)
 // ============================================================================
 
-const TELEMETRY_STRUCT_VERSION: u32 = 2;   // 2 : ajout des ressources et des blocs de Steve
+const TELEMETRY_STRUCT_VERSION: u32 = 3;   // 2 : ressources et blocs de Steve ; 3 : projectiles
+const MAX_PROJECTILES: usize = 4;          // projectiles exportés par joueur
+const MAX_ARTICLE_KIND: i32 = 24;          // numéros d'objets (articles) parcourus par perso
+/// Bit de `commands` écrit par le bot : lire les projectiles (option « expérimental » du bot).
+const COMMAND_READ_PROJECTILES: u8 = 0x04;
 const MAX_PICKEL_BLOCKS: usize = 8;
 
 // Steve (valeurs de skyline-smash, src/lua_const.rs)
@@ -296,6 +300,38 @@ impl RawPickel {
     };
 }
 
+/// Un projectile qui peut toucher : la plus grosse hitbox active d'un objet lancé par ce joueur.
+#[repr(C, packed)]
+#[derive(Copy, Clone)]
+pub struct RawProjectile {
+    pub active: u8,
+    pub article: u8,
+    pub _pad: u16,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub radius: f32,
+    pub damage: f32,
+}
+
+#[repr(C, packed)]
+#[derive(Copy, Clone)]
+pub struct RawProjectiles {
+    pub count: u8,
+    pub _pad: [u8; 3],
+    pub items: [RawProjectile; MAX_PROJECTILES],
+}
+
+impl RawProjectiles {
+    const NONE: Self = Self {
+        count: 0,
+        _pad: [0; 3],
+        items: [RawProjectile { active: 0, article: 0, _pad: 0, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, radius: 0.0,
+                                damage: 0.0 }; MAX_PROJECTILES],
+    };
+}
+
 #[repr(C, packed)]
 #[derive(Copy, Clone)]
 pub struct RawTelemetryPacket {
@@ -310,6 +346,7 @@ pub struct RawTelemetryPacket {
     pub stage: RawStageGeometry,
     pub fighters: [RawFighterState; 2],
     pub pickel: [RawPickel; 2],
+    pub projectiles: [RawProjectiles; 2],
 }
 
 static mut TELEMETRY_PACKET: RawTelemetryPacket = RawTelemetryPacket {
@@ -341,6 +378,7 @@ static mut TELEMETRY_PACKET: RawTelemetryPacket = RawTelemetryPacket {
     },
     fighters: [RawFighterState::ZERO; 2],
     pickel: [RawPickel::NONE; 2],
+    projectiles: [RawProjectiles::NONE; 2],
 };
 
 static FRAME_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -628,6 +666,13 @@ unsafe fn export_fighter_state(boma: *mut c_void) {
     }
     NANA_HITBOXES[slot] = [RawHitbox::ZERO; MAX_ACTIVE_HITBOXES];   // Nana morte : plus rien à ajouter
 
+    let commands = core::ptr::read_volatile(core::ptr::addr_of!(TELEMETRY_PACKET.commands));
+    TELEMETRY_PACKET.projectiles[slot] = if commands & COMMAND_READ_PROJECTILES != 0 {
+        read_projectiles(boma)
+    } else {
+        RawProjectiles::NONE
+    };
+
     TELEMETRY_PACKET.pickel[slot] = if f_kind == FIGHTER_KIND_PICKEL {
         read_pickel(boma, work_int)
     } else {
@@ -710,6 +755,94 @@ unsafe fn read_pickel(boma: *mut c_void, work_int: FnBomaIntI32) -> RawPickel {
     }
     out.block_count = k as u8;
     out
+}
+
+/// Les projectiles de ce joueur : chaque objet qu'il a lancé (article) et qui a une hitbox active.
+/// Les numéros d'objets dépendent du perso : on les parcourt tous, et on ne garde que ceux qui existent.
+/// Activé seulement quand le bot le demande (bit COMMAND_READ_PROJECTILES).
+unsafe fn read_projectiles(boma: *mut c_void) -> RawProjectiles {
+    let mut out = RawProjectiles::NONE;
+    let (Some(exist), Some(num), Some(from_no), Some(obj_id), Some(accessor), Some(px), Some(py),
+         Some(is_atk), Some(get_atk)) = (
+        API.article_exist, API.article_num, API.article_from_no, API.article_object_id,
+        API.object_accessor, API.pos_x, API.pos_y, API.is_attack, API.attack_data,
+    ) else {
+        return out;
+    };
+    let mut k = 0;
+    for kind in 0..MAX_ARTICLE_KIND {
+        if k >= MAX_PROJECTILES {
+            break;
+        }
+        if !exist(boma, kind) {
+            continue;
+        }
+        let n = (num(boma, kind) as i32).clamp(0, 8);
+        for no in 0..n {
+            if k >= MAX_PROJECTILES {
+                break;
+            }
+            let article = from_no(boma, kind, no);
+            if article.is_null() {
+                continue;
+            }
+            let id = obj_id(article) as u32;
+            if id == 0 || id == 0x5000_0000 {
+                continue;
+            }
+            let w = accessor(id);
+            if w.is_null() {
+                continue;
+            }
+            let wx = px(w);
+            let wy = py(w);
+            let lr = API.lr.map(|f| f(w)).unwrap_or(1.0);
+            let mut best: Option<RawProjectile> = None;
+            for i in 0..MAX_ACTIVE_HITBOXES {
+                if !is_atk(w, i as i32, false) {
+                    continue;
+                }
+                let atk = get_atk(w, i as i32, false);
+                if atk.is_null() {
+                    continue;
+                }
+                let x1 = wx + (*atk).x * lr;
+                let y1 = wy + (*atk).y;
+                let x2 = wx + (*atk).x2 * lr;
+                let y2 = wy + (*atk).y2;
+                let half = (((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)) / 4.0).max(0.0);
+                let radius = (*atk).size + if half > 0.0 { sqrt_approx(half) } else { 0.0 };
+                if best.map(|b| radius > b.radius).unwrap_or(true) {
+                    best = Some(RawProjectile {
+                        active: 1,
+                        article: kind as u8,
+                        _pad: 0,
+                        x: (x1 + x2) / 2.0,
+                        y: (y1 + y2) / 2.0,
+                        vx: API.speed_x.map(|f| f(w, KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN)).unwrap_or(0.0),
+                        vy: API.speed_y.map(|f| f(w, KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN)).unwrap_or(0.0),
+                        radius,
+                        damage: (*atk).power,
+                    });
+                }
+            }
+            if let Some(p) = best {
+                out.items[k] = p;
+                k += 1;
+            }
+        }
+    }
+    out.count = k as u8;
+    out
+}
+
+/// Racine carrée sans bibliothèque (no_std) : quelques itérations de Newton suffisent ici.
+fn sqrt_approx(v: f32) -> f32 {
+    let mut x = if v > 1.0 { v / 2.0 } else { 1.0 };
+    for _ in 0..8 {
+        x = 0.5 * (x + v / x);
+    }
+    x
 }
 
 // ============================================================================

@@ -30,7 +30,7 @@ def run_collect(brain: Brain, bot: Fighter, opp: Fighter, frames: int):
 def test_packet_size_matches_plugin_layout():
     # en-tête 20 + stage 36+6*16 + 2 combattants * (80 + hurtbox 16 + 4 hitboxes * 40)
     v1 = 20 + (36 + 6 * 16) + 2 * (80 + 16 + 4 * 40)
-    assert PACKET_SIZE == v1 + 2 * (8 + 8 * 12)        # + ressources et blocs de Steve (version 2)
+    assert PACKET_SIZE == v1 + 2 * (8 + 8 * 12) + 2 * (4 + 4 * 28)   # + Steve (v2) + projectiles (v3)
 
 
 def test_packet_roundtrip_and_slot_choice():
@@ -376,3 +376,41 @@ def test_black_box_trace_is_written(tmp_path, monkeypatch):
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0].startswith("frame;") and len(lines) == 6
     assert lines[-1].split(";")[18] == "1"      # hors_scene détecté
+
+
+# --- projectiles (paquet version 3) -------------------------------------------
+def test_projectiles_are_read_from_the_packet():
+    data = build_packet(7, ({"pos_x": 0.0}, {"pos_x": 50.0}),
+                        projectiles=([], [{"x": 30.0, "y": 5.0, "vx": -2.0, "radius": 3.0, "damage": 6.0}]))
+    s = parse_packet(data, bot_index=0)
+    assert len(s.opp_projectiles) == 1 and s.opp_projectiles[0].vx == -2.0
+    assert s.bot_projectiles == []
+
+
+def test_older_plugin_packets_still_parse():
+    from bot.telemetry import PACKET_V2_SIZE
+    data = bytearray(build_packet(3, ({"pos_x": 4.0}, {})))
+    data[8:12] = (2).to_bytes(4, "little")              # version 2 : Steve, sans projectiles
+    s = parse_packet(bytes(data[:PACKET_V2_SIZE]), 0)
+    assert s is not None and s.bot.x == 4.0 and s.opp_projectiles == []
+
+
+def test_bot_shields_or_jumps_an_incoming_projectile():
+    from bot.telemetry import Projectile
+    brain = Brain(PERFECT, seed=1)
+    for x in (-60.0, 60.0):
+        brain.step(state(Fighter(x=x), Fighter(x=-x)))
+    brain.action = None
+    st = GameState(frame=50, in_match=True, bot=Fighter(x=0.0), opp=Fighter(x=80.0),
+                   opp_projectiles=[Projectile(x=10.0, y=6.0, vx=-3.0, radius=3.0, damage=8.0)])
+    pad = brain.step(st)
+    assert pad.shield or pad.jump or brain.doing in ("bouclier", "parade parfaite", "saut"), brain.doing
+
+
+def test_projectile_flying_away_is_ignored():
+    from bot.telemetry import Projectile
+    brain = Brain(PERFECT, seed=1)
+    brain.opp_shots = [Projectile(x=10.0, y=6.0, vx=3.0)]
+    assert brain._projectile_threat(Fighter(x=0.0), 10) is None
+    brain.opp_shots = [Projectile(x=10.0, y=6.0, vx=-3.0)]
+    assert brain._projectile_threat(Fighter(x=0.0), 10) is not None
