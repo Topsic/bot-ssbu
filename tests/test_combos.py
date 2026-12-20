@@ -62,3 +62,16 @@ def test_bot_does_not_swing_at_nothing_when_no_follow_up_reaches():
                   status=S.DAMAGE_FLY, percent=30)
     brain.step(st(bot, opp, 200))
     assert not brain.doing.startswith(("combo", "suite")), brain.doing
+
+
+def test_whiff_punish_only_when_it_arrives_in_time():
+    brain = fresh()
+    brain._opp_move_had_hitbox = True
+    bot = Fighter(x=0, facing=1.0)
+    # coup raté, loin, plus que 4 frames de lag : la course n'arrivera pas à temps
+    opp = Fighter(x=45, status=S.ATTACK_S4, action_frame=50, end_frame=54, percent=30)
+    pad = brain._attack(bot, opp, punish=True)
+    assert pad is None, brain.doing
+    # beaucoup de lag : il y va
+    opp = Fighter(x=45, status=S.ATTACK_S4, action_frame=20, end_frame=60, percent=30)
+    assert brain._attack(bot, opp, punish=True) is not None

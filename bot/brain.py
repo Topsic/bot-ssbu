@@ -920,12 +920,24 @@ class Brain:
         self.hits.launched(move, self.tick, opp, startup)
         return self._start(self._move_action(move, d, bot, run))
 
+    def _lag_window(self, opp: Fighter) -> Optional[int]:
+        """Frames pendant lesquelles l'adversaire est encore coincé (fin d'attaque ratée, fin de roulade).
+        None : il n'est pas dans un lag connu."""
+        if opp.status in S.ATTACKS and not opp.hitboxes and self._opp_move_had_hitbox:
+            return int(opp.frames_left_in_move)
+        if opp.status in S.DODGES and opp.frames_left_in_move > 0:
+            return int(opp.frames_left_in_move)
+        return None
+
     def _choose_hit(self, bot: Fighter, opp: Fighter, weights: Dict[str, float], d: float,
                     context: Optional[str] = None) -> Optional[Pad]:
-        """Parmi les coups proposés, garde ceux qui VONT toucher, pondérés par leur taux de réussite."""
+        """Parmi les coups proposés, garde ceux qui VONT toucher, pondérés par leur taux de réussite.
+        Contre un coup raté, seulement ceux qui arrivent avant la fin de son lag : punition garantie."""
         killing = opp.percent >= self._kill_percent(opp)
+        window = self._lag_window(opp)
         ok = {m: w * (0.3 + self._hit_rate(m, opp)) * (self._kill_bonus(m) if killing else 1.0)
-              for m, w in weights.items() if w > 0 and self._connects(bot, opp, m, d)}
+              for m, w in weights.items() if w > 0 and self._connects(bot, opp, m, d)
+              and (window is None or hc.time_to_hit(self.attacks, bot, m) <= window)}
         if not ok:
             return None
         if context and self.learner is not None and self.drill is None:
@@ -1074,6 +1086,11 @@ class Brain:
                                      or self.rng.random() > self.level.combo_quality) else "dash_grab"
             gap = hc.best_spacing(self.attacks, bot.kind, move)
             run = int(max(1, min(14, (adx - gap) / RUN_SPEED)))
+            window = self._lag_window(opp)
+            if punish and window is not None and hc.time_to_hit(self.attacks, bot, move, run=run) > window:
+                # il aura fini son lag avant qu'on arrive : courir dedans, c'est se faire punir
+                self.doing = "trop loin pour punir à coup sûr"
+                return None
             if self.stage.near_edge(bot.x + d * run * RUN_SPEED, 4):
                 return self._start(A.walk(d, 4))
             if adx - gap < 6:
