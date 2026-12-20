@@ -24,7 +24,7 @@ import math
 import random
 from collections import Counter, deque
 from dataclasses import replace
-from typing import Callable, Deque, Dict, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 from . import actions as A
 from . import constants as S
@@ -857,8 +857,8 @@ class Brain:
             return opp.frames_left_in_move > 6       # lag de fin d'attaque
         if opp.status in S.DODGES:
             return 0 < opp.frames_left_in_move < 12  # fin de roulade / d'esquive
-        if opp.in_hitstun and opp.hitstun_left > 8:
-            return True                              # combo
+        if opp.in_hitstun and opp.hitstun_left > 0:
+            return True                              # combo (le moteur de combo vérifie la fenêtre)
         return False
 
     def _punish(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
@@ -891,14 +891,16 @@ class Brain:
             q = self.learner.q.get("touche", {}).get(move)
         return 0.6 if q is None else (q + 1.0) / 2.0
 
-    def _move_action(self, move: str, d: float, bot: Fighter, run: int = 1, charge: int = 0) -> Action:
+    def _move_action(self, move: str, d: float, bot: Fighter, run: int = 1, charge: int = 0,
+                     jump: Optional[str] = None, drift: float = 0.0) -> Action:
         if move in ("nair", "fair", "bair", "uair", "dair"):
             kind = "toward" if move in ("fair", "bair") else move
             target = d if move != "bair" else -bot.facing
             if move == "fair":
                 target = bot.facing
             return (A.air_attack(kind, target, bot.facing) if not bot.grounded
-                    else A.aerial(kind, target, bot.facing, short=True, drift_dir=0.0))
+                    else A.aerial(kind, target, bot.facing, short=jump != "full", drift_dir=drift,
+                                  fastfall=jump != "full"))
         return {
             "jab": A.jab, "grab": A.grab, "utilt": A.utilt,
             "ftilt": lambda: A.ftilt(d), "dtilt": lambda: A.dtilt(d),
@@ -938,8 +940,92 @@ class Brain:
             move = self.rng.choices(list(ok), list(ok.values()))[0]
         return self._launch(move, d, bot, opp)
 
+    # ------------------------------------------------------------ combos
+    COMBO_BASE = {"utilt": 2.5, "uair": 2.5, "nair": 2.0, "fair": 2.0, "bair": 1.6, "dtilt": 1.5,
+                  "ftilt": 1.4, "jab": 0.6, "dash_attack": 1.0, "usmash": 1.0, "fsmash": 0.5,
+                  "dsmash": 0.8, "dair": 1.0, "grab": 2.0}
+    KILL_BASE = {"fsmash": 3.0, "usmash": 3.0, "bair": 3.0, "uair": 2.5, "fair": 2.0, "dsmash": 2.0,
+                 "dair": 2.0, "utilt": 0.8, "ftilt": 0.8, "nair": 0.8, "dtilt": 0.4, "jab": 0.2,
+                 "dash_attack": 1.0, "grab": 0.6}
+
+    def _combo_options(self, bot: Fighter, opp: Fighter) -> List[Tuple[float, str, Optional[str], int, bool]]:
+        """Toutes les suites qui touchent : (score, coup, saut, course, vrai combo)."""
+        d = sign(opp.x - bot.x) or bot.facing or 1.0
+        kill = opp.percent >= self._kill_percent(opp)
+        base = self.KILL_BASE if kill else self.COMBO_BASE
+        phys = self._phys(bot)
+        cands: List[Tuple[str, Optional[str], int]] = []
+        if bot.grounded:
+            for m in ("jab", "ftilt", "dtilt", "utilt", "fsmash", "usmash", "dsmash"):
+                cands.append((m, None, 0))
+            if opp.grounded:
+                cands.append(("grab", None, 0))
+            for run in (2, 4, 6, 8):
+                cands.append(("dash_attack", None, run))
+            for m in ("nair", "fair", "bair", "uair", "dair"):
+                for j in ("short", "full"):
+                    cands.append((m, j, 0))
+        elif bot.can_act:
+            for m in ("nair", "fair", "bair", "uair", "dair"):
+                cands.append((m, None, 0))
+        out = []
+        for m, j, run in cands:
+            direction = bot.facing if m in hc.AERIALS else d
+            if m in ("fair", "bair", "nair", "uair", "dair") and not bot.grounded:
+                direction = bot.facing
+            drift = d * 0.6 if m in hc.AERIALS else 0.0
+            if not hc.will_connect(self.attacks, bot, opp, m, direction or d, self.stage.floor,
+                                   jump=j, run=run, phys=phys, drift=drift):
+                continue
+            if m in hc.AERIALS and bot.grounded:
+                # un aérien depuis le sol ne doit pas l'emmener hors de la scène sans retour
+                lx, _ = hc.bot_position(bot, 20, phys, j, drift)
+                if not self.stage.over_stage(lx, -2):
+                    continue
+            true = hc.true_combo(self.attacks, bot, opp, m, j, run)
+            score = base.get(m, 1.0) * (0.3 + self._hit_rate(m, opp))
+            if kill:
+                score *= self._kill_bonus(m)
+            if true:
+                score *= 3.0
+            score /= 1.0 + 0.02 * hc.time_to_hit(self.attacks, bot, m, j, run)   # plus tôt = plus sûr
+            out.append((score, m, j, run, true))
+        return out
+
+    def _combo(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
+        """L'adversaire est en hitstun : la suite qui sort AVANT qu'il puisse agir, là où il sera."""
+        opts = self._combo_options(bot, opp)
+        d = sign(opp.x - bot.x) or bot.facing or 1.0
+        if not opts:
+            if not bot.grounded:
+                return None
+            # rien ne touche : on se place là où il va retomber (jongle), sans frapper dans le vide
+            tx, ty = hc.predict(opp, 18, self.stage.floor)
+            tx = self.stage.clamp(tx, 6)
+            if abs(tx - bot.x) > 6:
+                self.doing = "suit l'adversaire (combo)"
+                return self._start(A.dash(sign(tx - bot.x), 2))
+            self.doing = "attend sous l'adversaire"
+            return NEUTRAL
+        trues = [o for o in opts if o[4]]
+        pool = opts
+        if trues and self._roll("combo", self.level.combo_quality, self.tick // 30):
+            pool = trues                        # que des vrais combos : il ne peut rien faire
+        best = max(pool) if self.rng.random() < self.level.combo_quality else \
+            self.rng.choices(pool, [o[0] for o in pool])[0]
+        _, move, jump, run, true = best
+        self.hits.launched(move, self.tick, opp, hc.time_to_hit(self.attacks, bot, move, jump, run))
+        drift = d * 0.6 if move in hc.AERIALS else 0.0
+        pad = self._start(self._move_action(move, d, bot, max(1, run), jump=jump, drift=drift))
+        self.doing = f"{'combo' if true else 'suite'} : {move}" + (f" ({'saut court' if jump == 'short' else 'saut'})" if jump else "")
+        return pad
+
     def _attack(self, bot: Fighter, opp: Fighter, punish: bool) -> Optional[Pad]:
         """Choisit un coup qui va VRAIMENT toucher (position prévue de l'adversaire à la sortie du coup)."""
+        if opp.in_hitstun and opp.hitstun_left > 0 and not self.stage.offstage(opp, margin=4):
+            pad = self._combo(bot, opp)
+            if pad is not None:
+                return pad
         dx = opp.x - bot.x
         adx = abs(dx)
         dy = opp.y - bot.y

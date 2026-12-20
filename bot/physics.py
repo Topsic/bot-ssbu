@@ -42,6 +42,8 @@ class CharPhysics:
     air_speed: float = 1.0
     air_accel: float = 0.06
     dj_speed: float = 2.5        # vitesse verticale au début du double saut
+    sh_speed: float = 1.75       # vitesse au début d'un saut court depuis le sol
+    fh_speed: float = 2.55       # ...et d'un saut complet
     up_b_rise: float = 50.0      # hauteur gagnée par le haut+B
     up_b_dx: float = 22.0        # distance horizontale du haut+B
     up_b_frames: int = 32        # durée de la montée
@@ -97,6 +99,13 @@ class PhysicsTracker:
         prev, self._prev = self._prev, f
         p = self.get(f.kind)
         self._watch_up_b(f, prev, p)
+        # saut depuis le sol : saut court ou complet selon la vitesse de départ
+        if prev is not None and f.status == S.JUMP and prev.status != S.JUMP and f.vy > 0.8:
+            if f.vy > (p.sh_speed + p.fh_speed) / 2:
+                p.fh_speed = _ema(p.fh_speed, f.vy, 0.3)
+            else:
+                p.sh_speed = _ema(p.sh_speed, f.vy, 0.3)
+            p.samples += 1
         if prev is None or prev.kind != f.kind or f.grounded or prev.grounded or f.in_hitstun:
             return
         if f.status not in FREE_AIR or prev.status not in FREE_AIR:
