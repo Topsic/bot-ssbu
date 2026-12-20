@@ -13,6 +13,24 @@ from typing import Dict, List, Tuple
 
 from .telemetry import Fighter
 
+# Les stages légaux (choisis par le joueur). Dimensions approximatives d'Ultimate, centrées sur x = 0 :
+# demi-largeur au rebord, zones de mort (gauche/droite, haut, bas), hauteurs des plateformes FIXES
+# (() : pas de plateforme fixe ; les plateformes mobiles de Smashville / Town and City sont apprises
+# en direct). Elles servent à reconnaître la map et à savoir où l'on meurt : la vraie géométrie
+# reste apprise en jouant (rebords, sol, plateformes), et elle a toujours le dernier mot.
+LEGAL_STAGES = {
+    "Battlefield":           {"ledge": 71.0, "blast": (224.0, 200.0, -131.0), "plats": (27.0, 54.0)},
+    "Petit Battlefield":     {"ledge": 71.0, "blast": (224.0, 200.0, -131.0), "plats": (27.0,)},
+    "Destination Finale":    {"ledge": 86.0, "blast": (240.0, 192.0, -140.0), "plats": ()},
+    "Yoshi's Story":         {"ledge": 56.0, "blast": (175.0, 169.0, -91.0), "plats": (23.0, 42.0)},
+    "Stade Pokémon 2":       {"ledge": 88.0, "blast": (230.0, 180.0, -135.0), "plats": (25.0,)},
+    "Smashville":            {"ledge": 70.0, "blast": (175.0, 167.0, -125.0), "plats": ()},
+    "Ligue Pokémon de Kalos": {"ledge": 72.0, "blast": (205.0, 185.0, -135.0), "plats": (30.0,)},
+    "Town and City":         {"ledge": 72.0, "blast": (190.0, 170.0, -130.0), "plats": ()},
+    "Jardin Radieux":        {"ledge": 79.0, "blast": (210.0, 190.0, -130.0), "plats": (32.0,)},
+}
+REF_BLAST_GAP = 224.0 - 71.0   # rebord -> zone de mort latérale sur Battlefield (référence des % de kill)
+
 PLATFORM_BIN = 4.0   # précision horizontale des plateformes apprises
 BLOCK_LIFE = 60 * 12  # un bloc de Steve vu il y a plus de 12 s est sans doute cassé ou disparu
 BLOCK_HALF = 5.0      # demi-largeur d'un bloc de Steve (approximative)
@@ -36,6 +54,8 @@ class StageModel:
         self.block_top = 0.0     # hauteur du dessus d'un bloc par rapport à sa position (apprise)
         self.steve_present = False   # un Steve joue : un sol inattendu est sans doute un de ses blocs
         self._tick = 0
+        self.legal = True            # on joue sur les stages légaux (tous centrés et symétriques)
+        self.name = ""               # stage reconnu ("" tant que ce n'est pas sûr)
 
     # -- géométrie déduite -------------------------------------------------
     @property
@@ -70,6 +90,13 @@ class StageModel:
             self.ledge_seen[int(side)] = True
             if not self.floor_seen:
                 self.floor = f.y + 5.0           # le rebord est à hauteur du sol
+            # stages légaux : centrés sur 0 et symétriques -> un rebord donne aussi l'autre
+            if self.legal and abs(hang) > 40 and not self.ledge_seen[-int(side)]:
+                if side > 0:
+                    self.left = min(self.left, -hang)
+                else:
+                    self.right = max(self.right, -hang)
+            self._identify()
             return
         if not f.grounded:
             return
@@ -96,7 +123,10 @@ class StageModel:
             self._extend(f.x)
         else:
             key = (round(f.x / PLATFORM_BIN), round(f.y))
+            new = key not in self._platform_cells
             self._platform_cells[key] = self._tick
+            if new:
+                self._identify()
 
     def _is_block(self, f: Fighter) -> bool:
         if not self.floor_seen:
@@ -142,6 +172,44 @@ class StageModel:
         """Un bloc recouvre ce rebord (on ne peut plus s'y accrocher : il faut remonter par-dessus)."""
         edge = self.ledge_x(side)
         return any(x_min - 3 <= edge <= x_max + 3 and abs(y - self.floor) < 6 for x_min, x_max, y in self.blocks())
+
+    # -- quel stage ? -------------------------------------------------------
+    def _identify(self) -> None:
+        """Reconnaît le stage légal à sa largeur (rebords vus) et aux hauteurs de ses plateformes."""
+        if not self.legal or not (self.ledge_seen[-1] or self.ledge_seen[1]):
+            return
+        half = self.edge
+        heights = sorted({round(p[2] - self.floor) for p in self.platforms()})
+        best, cost = "", 99.0
+        for name, d in LEGAL_STAGES.items():
+            c = abs(d["ledge"] - half)
+            if c > 6:
+                continue
+            # chaque plateforme vue doit exister dans ce stage (une plateforme mobile peut être partout)
+            for h in heights:
+                if d["plats"] and min(abs(h - ph) for ph in d["plats"]) > 4:
+                    c += 4
+            seen = sum(1 for ph in d["plats"] if any(abs(h - ph) <= 4 for h in heights))
+            # une plateforme jamais vue compte un peu contre (Petit Battlefield vs Battlefield)
+            c -= 0.5 * seen - 0.3 * (len(d["plats"]) - seen)
+            if c < cost:
+                best, cost = name, c
+        self.name = best
+
+    def blast(self) -> Tuple[float, float, float]:
+        """Zones de mort (distance latérale depuis le centre, haut, bas) relatives au sol."""
+        d = LEGAL_STAGES.get(self.name)
+        if d is None:
+            return self.edge + REF_BLAST_GAP, 200.0, -130.0
+        x, top, bottom = d["blast"]
+        return x, top, bottom
+
+    def kill_scale(self) -> float:
+        """> 1 : zones de mort loin (on tue plus tard), < 1 : proches (Yoshi's Story, Smashville)."""
+        if self.name not in LEGAL_STAGES:
+            return 1.0
+        d = LEGAL_STAGES[self.name]
+        return max(0.75, min(1.25, (d["blast"][0] - d["ledge"]) / REF_BLAST_GAP))
 
     # -- plateformes -------------------------------------------------------
     def platforms(self, max_age: int = 60 * 60) -> List[Tuple[float, float, float]]:

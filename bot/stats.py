@@ -42,6 +42,16 @@ class MatchStats:
     _prev: Optional[GameState] = None
     finished: bool = False
     winner: str = ""
+    start_stocks: int = 0
+    _last_death: dict = field(default_factory=dict)
+
+    def _death(self, side: SideStats, key: str) -> None:
+        """Une vie perdue. Deux signaux pour la même mort (passage à l'état « mort » puis vies en
+        baisse) ne comptent qu'une fois : 2,5 s minimum entre deux morts du même joueur."""
+        if self.frames - self._last_death.get(key, -10_000) < 150:
+            return
+        self._last_death[key] = self.frames
+        side.stocks_lost += 1
 
     def observe(self, s: GameState) -> None:
         if not s.in_match:
@@ -51,13 +61,17 @@ class MatchStats:
         self.frames += 1
         self.bot_char = profile(s.bot.kind).name
         self.your_char = profile(s.opp.kind).name
+        if self.frames < 120:
+            self.start_stocks = max(self.start_stocks, s.bot.stocks, s.opp.stocks)
         if prev is None:
             return
-        for side, cur, old, other, other_old in ((self.bot, s.bot, prev.bot, s.opp, prev.opp),
-                                                 (self.you, s.opp, prev.opp, s.bot, prev.bot)):
+        for key, side, cur, old, other, other_old in (("bot", self.bot, s.bot, prev.bot, s.opp, prev.opp),
+                                                      ("toi", self.you, s.opp, prev.opp, s.bot, prev.bot)):
             side.damage_dealt += max(0.0, other.percent - other_old.percent)
-            if cur.stocks < old.stocks:
-                side.stocks_lost += 1
+            # une mort : ses vies baissent, OU il passe à l'état « mort ». Le plugin ne relit pas les
+            # vies après « GAME! » : la dernière vie ne se voit que par l'état.
+            if cur.stocks < old.stocks or (cur.status == S.DEAD and old.status != S.DEAD):
+                self._death(side, key)
             if cur.status == old.status:
                 continue
             st = cur.status
@@ -77,9 +91,42 @@ class MatchStats:
                 side.grabs += 1
             if st in LEDGE:
                 side.ledge[LEDGE[st]] += 1
-        if (s.bot.stocks == 0 or s.opp.stocks == 0) and not self.finished:
-            self.finished = True
-            self.winner = "bot" if s.opp.stocks == 0 else "toi"
+        if not self.finished:
+            out_bot = s.bot.stocks == 0 or (self.start_stocks and self.bot.stocks_lost >= self.start_stocks)
+            out_you = s.opp.stocks == 0 or (self.start_stocks and self.you.stocks_lost >= self.start_stocks)
+            if out_bot or out_you:
+                self.finished = True
+                self.winner = "bot" if out_you and not out_bot else ("toi" if out_bot and not out_you
+                                                                     else self._likely_winner())
+
+    def looks_over(self) -> bool:
+        """Le match a l'air fini : une dernière vie est tombée (même si le jeu n'a plus rien envoyé)."""
+        if self.finished:
+            return True
+        p = self._prev
+        if p is None or not self.start_stocks:
+            return False
+        for side, f in ((self.bot, p.bot), (self.you, p.opp)):
+            last_life = self.start_stocks - side.stocks_lost <= 1 or f.stocks <= 1
+            if last_life and (f.status == S.DEAD or abs(f.x) > 200 or f.y < -100 or f.y > 185):
+                return True
+        return False
+
+    def finish(self) -> None:
+        """Fin du match vue par le runner (plus de frames) : la dernière mort, si on l'a ratée."""
+        if self.finished or self._prev is None:
+            return
+        p = self._prev
+        for key, side, f in (("bot", self.bot, p.bot), ("toi", self.you, p.opp)):
+            gone = f.status == S.DEAD or abs(f.x) > 200 or f.y < -100 or f.y > 185
+            if gone and self.frames - self._last_death.get(key, -10_000) >= 150:
+                self._death(side, key)
+        if self.start_stocks:
+            out_bot = self.bot.stocks_lost >= self.start_stocks
+            out_you = self.you.stocks_lost >= self.start_stocks
+            if out_bot != out_you:
+                self.finished = True
+                self.winner = "bot" if out_you else "toi"
 
     # ------------------------------------------------------------ bilan
     def tips(self) -> List[str]:
@@ -114,12 +161,19 @@ class MatchStats:
             return "bot" if self._prev.opp.percent > self._prev.bot.percent else "toi"
         return "égalité"
 
+    def score(self) -> str:
+        """Vies restantes de chacun, comme à l'écran : « bot 2 - 0 toi »."""
+        if not self.start_stocks:
+            return f"vies perdues : bot {self.bot.stocks_lost} - {self.you.stocks_lost} toi"
+        left = lambda side: max(0, self.start_stocks - side.stocks_lost)   # noqa: E731
+        return f"vies restantes : bot {left(self.bot)} - {left(self.you)} toi"
+
     def report(self) -> str:
         b, y = self.bot, self.you
         minutes, seconds = divmod(int(self.frames / 60), 60)
         lines = [
             f"Bilan du match ({minutes}:{seconds:02d}) - toi : {self.your_char}  vs  bot : {self.bot_char}",
-            f"Vainqueur : {self.winner or self._likely_winner()}",
+            f"Vainqueur : {self.winner or self._likely_winner()}  ({self.score()})",
             "",
             f"{'':22}{'Toi':>8}{'Bot':>8}",
             f"{'Dégâts infligés':22}{y.damage_dealt:8.0f}{b.damage_dealt:8.0f}",

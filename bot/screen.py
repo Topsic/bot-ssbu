@@ -129,6 +129,62 @@ def distance(a: List[int], b: List[int]) -> float:
     return sum(abs(x - y) for x, y in zip(a, b)) / max(1, len(a))
 
 
+def samples(value) -> List[List[int]]:
+    """Les miniatures d'un écran : une seule (ancien format) ou plusieurs (l'écran des résultats change
+    selon le perso gagnant : on en garde plusieurs exemples)."""
+    if not value:
+        return []
+    return [value] if isinstance(value[0], (int, float)) else list(value)
+
+
+MOTION_DIFF = 40.0         # écart de gris (0-255) au-delà duquel un pixel a « bougé »
+
+
+def motion_spot(before, after, bottom: float = SEARCH_BOTTOM) -> Optional[Tuple[float, float]]:
+    """Où quelque chose a bougé entre deux images (fractions 0..1), None si rien ou si tout a changé.
+
+    Sert à trouver LA main du bot : on pousse son stick, la seule chose qui bouge est sa main (et la
+    case qu'elle survole). Rien à apprendre, et sa couleur ou celle du fond n'y changent rien."""
+    if before is None or after is None:
+        return None
+    import numpy as np
+    a = np.asarray(before.convert("L").resize(WORK, Image.BILINEAR), dtype=np.float32)
+    b = np.asarray(after.convert("L").resize(WORK, Image.BILINEAR), dtype=np.float32)
+    h, w = a.shape
+    moved = np.abs(a - b) > MOTION_DIFF
+    moved[int(h * bottom):, :] = False
+    n = int(moved.sum())
+    if n < 6 or n > 0.12 * moved.size:
+        return None              # rien n'a bougé, ou tout l'écran a changé (changement d'écran)
+    # la plus grosse tache de pixels qui ont bougé (cases de 8 px, voisines = même tache)
+    cell = 8
+    ys, xs = np.nonzero(moved)
+    cells: Dict[Tuple[int, int], int] = {}
+    for y, x in zip((ys // cell).tolist(), (xs // cell).tolist()):
+        cells[(x, y)] = cells.get((x, y), 0) + 1
+    best: List[Tuple[int, int]] = []
+    seen = set()
+    for start in cells:
+        if start in seen:
+            continue
+        stack, group = [start], []
+        seen.add(start)
+        while stack:
+            cx, cy = stack.pop()
+            group.append((cx, cy))
+            for nx in (cx - 1, cx, cx + 1):
+                for ny in (cy - 1, cy, cy + 1):
+                    if (nx, ny) in cells and (nx, ny) not in seen:
+                        seen.add((nx, ny))
+                        stack.append((nx, ny))
+        if sum(cells[c] for c in group) > sum(cells[c] for c in best):
+            best = group
+    weight = sum(cells[c] for c in best)
+    x = sum((c[0] + 0.5) * cell * cells[c] for c in best) / weight
+    y = sum((c[1] + 0.5) * cell * cells[c] for c in best) / weight
+    return x / w, y / h
+
+
 def find_color(img, rgb: Tuple[int, int, int], tol: float = CURSOR_TOLERANCE) -> Optional[Tuple[float, float]]:
     """Centre (fractions 0..1) de la plus grosse tache de cette couleur, ou None."""
     small = img.resize((256, 144), Image.NEAREST)
@@ -274,7 +330,7 @@ def sample_color(img, fx: float, fy: float, radius: int = 3) -> Tuple[int, int, 
 # ---------------------------------------------------------------- ce que le bot a appris des menus
 @dataclass
 class MenuKnowledge:
-    screens: Dict[str, List[int]] = field(default_factory=dict)        # nom -> miniature
+    screens: Dict[str, list] = field(default_factory=dict)             # nom -> miniatures (exemples)
     cursor_rgb: Optional[List[int]] = None
     cursor_offset: List[float] = field(default_factory=lambda: [0.0, 0.0])   # tache -> bout du doigt
     tiles: Dict[str, List[float]] = field(default_factory=dict)        # "aleatoire", "Mario"... -> (x, y)
@@ -287,8 +343,30 @@ class MenuKnowledge:
         if not self.screens or img is None:
             return None, 999.0
         sig = signature(img)
-        name, dist = min(((n, distance(sig, s)) for n, s in self.screens.items()), key=lambda t: t[1])
+        name, dist = min(((n, distance(sig, s)) for n, v in self.screens.items() for s in samples(v)),
+                         key=lambda t: t[1], default=(None, 999.0))
         return (name if dist < SAME_SCREEN else None), dist
+
+    def teach_screen(self, name: str, img, keep: int = 8) -> int:
+        """Ajoute un exemple de cet écran (on en garde plusieurs) ; renvoie combien il en connaît."""
+        sig = signature(img)
+        known = [s for s in samples(self.screens.get(name)) if distance(s, sig) > 2.0]
+        self.screens[name] = (known + [sig])[-keep:]
+        return len(self.screens[name])
+
+    def cursor_near(self, img, pos: Tuple[float, float], radius: float = 0.12) -> Optional[Tuple[float, float]]:
+        """La main du bot près de là où elle était : on ne cherche que dans ce coin (rapide, et pas de
+        confusion avec la main d'un autre joueur ou un texte blanc à l'autre bout de l'écran)."""
+        if img is None:
+            return None
+        if self.hand is not None:
+            found = find_hand(img, self.hand, near=pos, radius=radius)
+            return (found[0], found[1]) if found else None
+        cands = self.cursor_candidates(img)
+        near = min(cands, key=lambda c: (c[0] - pos[0]) ** 2 + (c[1] - pos[1]) ** 2, default=None)
+        if near is None or abs(near[0] - pos[0]) + abs(near[1] - pos[1]) > 2 * radius:
+            return None
+        return near
 
     def cursor(self, img) -> Optional[Tuple[float, float]]:
         if self.hand is not None and img is not None:
@@ -325,7 +403,8 @@ class MenuKnowledge:
         return True
 
     def ready(self) -> bool:
-        return "resultats" in self.screens and "selection" in self.screens
+        # l'écran des résultats n'est plus obligatoire : le bot y appuie sur A et l'apprend tout seul
+        return "selection" in self.screens
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

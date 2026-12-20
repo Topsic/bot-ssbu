@@ -82,6 +82,9 @@ def level_for(settings: Settings, skill: float):
     return get_level(settings.level)
 
 
+MATCH_GONE = 45.0     # s sans combat sans qu'aucune dernière vie soit tombée : temps écoulé ou abandon
+
+
 class BotRunner:
     def __init__(self, settings: Settings, gamepad: VirtualGamepad,
                  reader_factory: Optional[Callable[[int], object]] = None,
@@ -121,6 +124,7 @@ class BotRunner:
         # « boîte noire » : les 2 dernières minutes de ce que le bot voit et fait, pour comprendre un bug
         self._trace: "collections.deque[str]" = collections.deque(maxlen=7200)
         self._commands_sent: Optional[tuple] = None
+        self._post_match = False     # match fini, le jeu envoie encore « GAME! » : frames ignorées
 
     # ------------------------------------------------------------ réglages
     def apply_settings(self) -> None:
@@ -257,11 +261,26 @@ class BotRunner:
                     self.brain.reset()
 
                 state = reader.wait_next_frame(timeout=0.25)
-                if state is None and self.stats.frames > 0 and time.monotonic() - last_combat_time > 2.5:
-                    # le jeu n'envoie plus de frames : le match est fini (écran des résultats)
-                    if self._end_match():
-                        self._after_match(reader)
-                    continue
+                if state is None or not state.in_match:
+                    self._post_match = False          # le combat fini a bien quitté l'écran
+                    quiet = time.monotonic() - last_combat_time
+                    # plus de frames (ou plus « en combat ») : fin du match... ou simple pause.
+                    # Fin seulement si une dernière vie est tombée, ou après une longue absence
+                    # (temps écoulé, abandon) : une pause ne coupe plus le match en deux.
+                    if self.stats.frames > 0 and ((quiet > 2.5 and self.stats.looks_over()) or quiet > MATCH_GONE):
+                        if self._end_match():
+                            self._after_match(reader)
+                        continue
+                elif self._post_match:
+                    # « GAME! » : le jeu envoie encore quelques frames du match fini ; on ne les compte pas
+                    if self._stocks_reset(state):
+                        self._post_match = False
+                    else:
+                        self.gamepad.send(NEUTRAL)
+                        continue
+                elif self.stats.frames > 600 and self._stocks_reset(state):
+                    # nouveau match sans écran entre les deux (revanche rapide) : on clôt l'ancien
+                    self._end_match()
                 if state is None or st.paused:
                     if not idle_sent:
                         self.gamepad.send(NEUTRAL)
@@ -274,9 +293,7 @@ class BotRunner:
                 idle_sent = False
 
                 if not state.in_match:
-                    if self._end_match():
-                        self._after_match(reader)
-                    st.message = "Hors combat"
+                    st.message = "Hors combat (pause ?)"
                     continue
                 last_combat_time = time.monotonic()
                 if not self._slot_known:
@@ -291,6 +308,7 @@ class BotRunner:
                 self._record(state, pad)
                 self.stats.observe(state)
                 if self.stats.finished:
+                    self._post_match = True
                     if self._end_match():
                         self._after_match(reader)
 
@@ -312,7 +330,9 @@ class BotRunner:
                 st.bot_char, st.opp_char = self.brain.char.name, self.brain.opp_char.name
                 st.bot_player = self.bot_index + 1
                 st.bot_resources = resources_text(state.bot.materials)
-                st.opponent_habits = self.brain.profile.summary()
+                plan = " · ".join(x for x in (self.brain.stage.name, self.brain.matchup.summary) if x)
+                habits = self.brain.profile.summary()
+                st.opponent_habits = " | ".join(x for x in (plan, habits) if x)
                 st.learned = self.learner.updates
                 st.attacks_known = len(self.attacks)
         except Exception as exc:  # on affiche l'erreur au lieu de planter en silence
@@ -372,10 +392,9 @@ class BotRunner:
         return path
 
     def _after_match(self, reader) -> None:
-        """Nouvelle partie automatique (et perso au hasard) si l'option est cochée."""
-        if not self.settings.auto_rematch:
-            return
+        """Après le match : passe l'écran des résultats (A), puis nouvelle partie si l'option est cochée."""
         from .menus import MenuPilot
+        from .screen import MenuKnowledge
         last = reader.read()
         end_frame = last.frame if last else -1
 
@@ -384,10 +403,18 @@ class BotRunner:
             return s is not None and s.in_match and s.frame > end_frame + 5
 
         pilot = MenuPilot(self.gamepad, self._stop.is_set, lambda m: setattr(self.status, "message", m))
-        from .screen import MenuKnowledge
         knowledge = MenuKnowledge.load(user_dir() / MENUS_FILE)
+        if not self.settings.auto_rematch:
+            if self.settings.skip_results:
+                pilot.leave_results(knowledge, new_match_started)
+                if getattr(pilot, "learned", False):
+                    knowledge.save(user_dir() / MENUS_FILE)
+            return
         if knowledge.ready():
             # il a appris les menus : il regarde l'écran et sait où il est
+            pilot.leave_results(knowledge, new_match_started)
+            if getattr(pilot, "learned", False):
+                knowledge.save(user_dir() / MENUS_FILE)
             pilot.navigate(knowledge, self.settings.char_choice, new_match_started)
             return
         if self.settings.char_choice:
@@ -396,11 +423,20 @@ class BotRunner:
         path = self.settings.random_path if self.settings.random_char else []
         pilot.new_game(path, new_match_started)
 
+    def _stocks_reset(self, state) -> bool:
+        """Les vies sont revenues au départ alors que des vies étaient tombées : c'est un nouveau match."""
+        st = self.stats
+        if not st.start_stocks or st.bot.stocks_lost + st.you.stocks_lost == 0:
+            return False
+        return state.bot.stocks >= st.start_stocks and state.opp.stocks >= st.start_stocks and (
+            st._prev is None or st._prev.bot.stocks + st._prev.opp.stocks < 2 * st.start_stocks)
+
     def _end_match(self) -> bool:
         """Termine le match en cours : bilan, apprentissage. Renvoie True si c'était un vrai match."""
         if self.stats.frames < 600:      # moins de 10 s : pas un vrai match
             self.stats = MatchStats()
             return False
+        self.stats.finish()
         self.save_trace()
         report = self.stats.report()
         try:

@@ -121,35 +121,115 @@ class MenuPilot:
         near = min(pool, key=lambda c: (c[0] - pos[0]) ** 2 + (c[1] - pos[1]) ** 2, default=None)
         return near if near is not None and abs(near[0] - pos[0]) + abs(near[1] - pos[1]) < 0.25 else None
 
-    def go_to(self, knowledge, target: Sequence[float], capture=vision.capture, tries: int = 80) -> bool:
-        """Guide le curseur du bot jusqu'à la case (fractions 0..1), en regardant l'écran à chaque pas."""
+    def _acquire(self, knowledge, capture, target: Sequence[float]):
+        """Trouve la main du bot : on pousse son stick et on regarde ce qui bouge à l'écran.
+
+        La main d'un autre joueur, un texte blanc ou son jeton « P2 » ne bougent pas avec SA manette :
+        aucune confusion possible. Si sa main n'a jamais été marquée, on apprend sa forme au passage."""
+        before = capture()
+        if before is None:
+            return None
+        guess = knowledge.cursor_candidates(before) if knowledge.has_hand() else []
+        start = guess[0] if guess else (0.5, 0.4)
+        ex, ey = target[0] - start[0], target[1] - start[1]
+        if abs(ex) + abs(ey) < 0.02:
+            ex, ey = 0.1, 0.0
+        norm = max(abs(ex), abs(ey))
+        if not self.hold(Pad(lx=0.9 * ex / norm, ly=-0.9 * ey / norm), 0.15):
+            return None
+        after = capture()
+        spot = vision.motion_spot(before, after)
+        if spot is not None:
+            if knowledge.has_hand():
+                if knowledge.hand is None:
+                    # repérage par couleur : ce qui n'a pas bougé (son jeton) sera ignoré ensuite
+                    now = knowledge.cursor_candidates(after)
+                    self._static += [b for b in guess if any(abs(b[0] - a[0]) + abs(b[1] - a[1]) < 0.01
+                                                            for a in now)
+                                    and abs(b[0] - spot[0]) + abs(b[1] - spot[1]) > 0.06]
+                found = self._near(knowledge, after, spot, 0.1)
+                if found is not None:
+                    return found
+            else:
+                # jamais marquée : le gant est surtout SOUS le bout du doigt -> on vise un peu au-dessus
+                tip = (spot[0], max(0.0, spot[1] - 0.04))
+                hand = vision.learn_hand(after, *tip) if vision.Image is not None else None
+                if hand is not None:
+                    knowledge.hand = hand
+                    found = knowledge.cursor_near(after, tip, 0.08)
+                    if found is not None:
+                        self.log("Menus : main du bot repérée toute seule (elle bouge avec sa manette)")
+                        return found
+                return tip
+        # rien n'a bougé de net (curseur caché, image figée...) : l'ancienne méthode
+        if knowledge.has_hand():
+            return self._near(knowledge, after, start, 0.2) if guess else None
+        return None
+
+    def _near(self, knowledge, img, pos, radius: float):
+        """La main près de sa dernière position, sans jamais prendre le jeton immobile pour elle."""
+        if img is None:
+            return None
+        if knowledge.hand is not None or not self._static:
+            return knowledge.cursor_near(img, pos, radius)
+        cands = [c for c in knowledge.cursor_candidates(img)
+                 if all(abs(c[0] - st[0]) + abs(c[1] - st[1]) > 0.02 for st in self._static)]
+        near = min(cands, key=lambda c: (c[0] - pos[0]) ** 2 + (c[1] - pos[1]) ** 2, default=None)
+        if near is None or abs(near[0] - pos[0]) + abs(near[1] - pos[1]) > 2 * radius:
+            return None
+        return near
+
+    def go_to(self, knowledge, target: Sequence[float], capture=vision.capture, tries: int = 160) -> bool:
+        """Guide le curseur du bot jusqu'à la case (fractions 0..1), en regardant l'écran à chaque pas.
+
+        Le stick reste poussé pendant qu'on regarde (pas d'arrêt entre deux images) : la main file
+        droit sur la case et ralentit en approchant. Quelques secondes au lieu de plusieurs dizaines."""
         lost = 0
         pos = None
+        self._static = []
         for _ in range(tries):
+            if self.should_stop():
+                self.pad.send(NEUTRAL)
+                return False
             if pos is None:
-                pos = self._find_hand(knowledge, capture, target)
-            else:
-                pos = self._track(knowledge, capture, pos)
-            if pos is None:
-                lost += 1
-                if lost > 6:
-                    self.log("Menus : curseur du bot introuvable (refais l'étape 2 dans l'onglet Menus)")
-                    return False
-                # curseur caché (sous un panneau, ou pas encore apparu) : on le bouge un peu
-                if not self.hold(Pad(lx=0.0, ly=0.6), 0.1):
-                    return False
-                continue
-            lost = 0
+                self.pad.send(NEUTRAL)
+                pos = self._acquire(knowledge, capture, target)
+                if pos is None:
+                    lost += 1
+                    if lost > 5:
+                        self.log("Menus : main du bot introuvable. Onglet Menus : « Ce que le bot voit », "
+                                 "puis remarque sa main (étape 2)")
+                        return False
+                    if not self.hold(Pad(lx=0.0, ly=-0.6), 0.12):     # main cachée sous un panneau ?
+                        return False
+                    continue
+                lost = 0
             ex, ey = target[0] - pos[0], target[1] - pos[1]
             if abs(ex) < 0.012 and abs(ey) < 0.018:
-                return True
-            gain = 6.0
-            lx = max(-1.0, min(1.0, ex * gain))
-            ly = max(-1.0, min(1.0, -ey * gain))        # écran : y vers le bas ; stick : y vers le haut
-            # petits pas quand on est proche, pour ne pas dépasser la case
-            dur = 0.05 if max(abs(ex), abs(ey)) < 0.05 else 0.12
-            if not self.hold(Pad(lx=lx, ly=ly), dur):
+                self.pad.send(NEUTRAL)
+                self._sleep(0.05)
+                # vérifie qu'elle s'est bien arrêtée sur la case (pas d'élan)
+                img = capture()
+                last = self._near(knowledge, img, pos, 0.06)
+                if last is None or (abs(target[0] - last[0]) < 0.015 and abs(target[1] - last[1]) < 0.022):
+                    return True
+                pos = last
+                continue
+            gain = 9.0
+            def axis(e: float) -> float:
+                v = max(-1.0, min(1.0, e * gain))
+                return v if abs(v) >= 0.32 or abs(e) < 0.004 else (0.32 if v > 0 else -0.32)
+            self.pad.send(Pad(lx=axis(ex) if abs(ex) >= 0.006 else 0.0,
+                              ly=-axis(ey) if abs(ey) >= 0.009 else 0.0))   # écran : y vers le bas
+            if not self._sleep(0.03):
+                self.pad.send(NEUTRAL)
                 return False
+            img = capture()
+            new = self._near(knowledge, img, pos, 0.12)
+            if new is None:
+                self.pad.send(NEUTRAL)
+            pos = new
+        self.pad.send(NEUTRAL)
         return False
 
     def navigate(self, knowledge, choice: str, is_in_match: Callable[[], bool],
@@ -161,9 +241,6 @@ class MenuPilot:
         picked = not choice or choice not in knowledge.tiles
         if choice and choice not in knowledge.tiles:
             self.log(f"Menus : la case « {choice} » n'est pas marquée (onglet Menus, étape 2) : il garde son perso")
-        elif choice and not knowledge.has_hand():
-            picked = True
-            self.log("Menus : son curseur n'est pas marqué (onglet Menus, étape 2) : il garde son perso")
         unknown_since = None
         while time.monotonic() < end:
             if is_in_match():
@@ -200,7 +277,7 @@ class MenuPilot:
                 # écran inconnu : souvent un chargement. Si ça dure, on tente A.
                 now = time.monotonic()
                 unknown_since = unknown_since or now
-                if now - unknown_since > 5:
+                if now - unknown_since > 2.5:
                     self.log("Menus : écran inconnu, j'appuie sur A")
                     if not self.press("A"):
                         return False
@@ -208,3 +285,54 @@ class MenuPilot:
                 if not self._sleep(0.4):
                     return False
         return is_in_match()
+
+    def leave_results(self, knowledge, is_in_match: Callable[[], bool], capture=vision.capture,
+                      timeout: float = 30.0) -> bool:
+        """Fin de match : appuie sur A sur l'écran des résultats jusqu'à la sélection des persos.
+
+        L'écran des résultats change selon le perso gagnant : un écran inconnu qui mène à la sélection
+        quand on appuie sur A était un écran de résultats. Il est appris au passage (self.learned)."""
+        self.learned = False
+        if not knowledge.screens:
+            # rien d'appris : quelques A espacés, le temps que l'écran des résultats arrive
+            if not self._sleep(3.0):
+                return False
+            for _ in range(3):
+                if is_in_match() or not self.press("A") or not self._sleep(1.2):
+                    return is_in_match()
+            return True
+        end = time.monotonic() + timeout
+        unknown_img, unknown_since, pressed_unknown = None, None, None
+        while time.monotonic() < end:
+            if is_in_match():
+                return True
+            img = capture()
+            if img is None:
+                if not self._sleep(0.5):
+                    return False
+                continue
+            name, _ = knowledge.classify(img)
+            if name == "selection":
+                if pressed_unknown is not None:
+                    knowledge.teach_screen("resultats", pressed_unknown)
+                    self.learned = True
+                return True
+            action = vision.SCREEN_ACTIONS.get(name or "")
+            if action and action != "PICK":
+                unknown_since = None
+                self.log(f"Menus : écran « {name} » -> {action}")
+                if not self.press(action) or not self._sleep(0.6):
+                    return False
+                continue
+            now = time.monotonic()
+            unknown_since = unknown_since or now
+            unknown_img = img
+            if now - unknown_since > 1.5:
+                self.log("Menus : écran inconnu après le match (résultats ?) : A")
+                pressed_unknown = unknown_img
+                if not self.press("A"):
+                    return False
+                unknown_since = now
+            if not self._sleep(0.3):
+                return False
+        return False
