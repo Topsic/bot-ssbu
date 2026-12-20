@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .brain import Brain
+from .physics import PhysicsTracker
 from .dda import DifficultyController
 from .difficulty import HUMAN, LEVELS, get_level, interpolate
 from .gamepad import NEUTRAL, Pad, VirtualGamepad
@@ -98,7 +99,13 @@ class BotRunner:
         else:
             self.learner = OptionLearner.load(user_dir() / LEARNER_FILE)
             self.attacks = AttackBook.load(user_dir() / ATTACKS_FILE)
-        self.brain = Brain(level_for(settings, self.dda.skill), attacks=self.attacks)
+        physics = None
+        if self.db is not None:
+            try:
+                physics = PhysicsTracker(self.db.load_physics())
+            except Exception:
+                log_error("lecture de la physique des persos")
+        self.brain = Brain(level_for(settings, self.dda.skill), attacks=self.attacks, physics=physics)
         self._seed_habits()
         if self.db is not None:
             self.brain.memory_loader = self.db.matchup_memory
@@ -172,6 +179,7 @@ class BotRunner:
             try:
                 self.db.save_learner(self.learner)
                 self.db.save_attacks(self.attacks)
+                self.db.save_physics(self.brain.physics.export())
                 return
             except Exception:
                 log_error("sauvegarde dans la base")

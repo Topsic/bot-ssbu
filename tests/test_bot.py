@@ -108,14 +108,15 @@ def test_kills_with_smash_at_high_percent():
 
 
 def test_recovers_toward_stage_with_jump_then_up_b():
+    """Loin et bas, rien de mesuré : il double saute tout de suite, en dérivant vers la scène."""
     brain = Brain(PERFECT, seed=1)
-    bot = Fighter(x=95.0, y=-20.0, vy=-1.5, grounded=False, status=S.FALL, jumps_left=1)
+    bot = Fighter(x=160.0, y=-40.0, vy=-1.5, grounded=False, status=S.FALL, jumps_left=1)
     pads = run_collect(brain, bot, Fighter(x=0.0), 4)
     assert any(p.jump for p in pads), "doit utiliser son double saut"
     assert all(p.lx <= 0 for p in pads), "doit dériver vers la scène"
 
     brain = Brain(PERFECT, seed=1)
-    bot = Fighter(x=80.0, y=-25.0, vy=-1.5, grounded=False, status=S.FALL, jumps_left=0)
+    bot = Fighter(x=130.0, y=-45.0, vy=-1.5, grounded=False, status=S.FALL, jumps_left=0)
     pad = run(brain, bot, Fighter(x=0.0))
     assert pad.b and pad.ly > 0 and pad.lx < 0
 

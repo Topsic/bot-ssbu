@@ -35,7 +35,8 @@ def test_tumble_after_hitstun_is_actionable(status):
         bot = Fighter(x=110, y=-20, vy=-1.0, grounded=False, status=status, in_hitstun=False,
                       jumps_left=1, up_b_available=True)
         pads.append(brain.step(st(bot, Fighter(x=0), 100 + i)))
-    assert any(p.jump for p in pads) or any(p.b and p.ly > 0.5 for p in pads)
+    # il agit : il remonte (saut, haut+B) ou dérive déjà vers la scène en gardant ses ressources
+    assert any(p.jump or (p.b and p.ly > 0.5) or p.lx < -0.5 for p in pads)
     assert all(p.lx <= 0 for p in pads if abs(p.lx) > 0.3)       # vers la scène (à gauche)
 
 
@@ -192,18 +193,7 @@ def test_bot_mashes_out_of_every_stun(status):
     assert sum(1 for p in pads if p.a or p.b or p.jump or abs(p.lx) > 0.5) >= 3
 
 
-@pytest.mark.parametrize("kind", [7, 52, 41])        # Fox, Little Mac, Sonic
-def test_far_horizontal_recovery_uses_side_b(kind):
-    brain = Brain(PERFECT, seed=4)
-    learn_stage(brain, -70, 70, 0)
-    names = []
-    for i in range(60):
-        bot = Fighter(x=150 - i * 0.8, y=5, vy=-0.3, grounded=False, kind=kind, jumps_left=0,
-                      up_b_available=True, status=S.FALL)
-        brain.step(st(bot, Fighter(x=0), 300 + i))
-        if brain.action:
-            names.append(brain.action.name)
-    assert "remontée (spécial côté)" in names
+# le spécial côté loin du bord : tests/test_physics.py (monde simulé en mouvement)
 
 
 def test_angled_up_b_points_at_the_ledge():

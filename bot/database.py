@@ -18,6 +18,7 @@ SQLite est inclus dans Python : rien à installer. Les anciens fichiers JSON son
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -50,6 +51,8 @@ CREATE TABLE IF NOT EXISTS coups (
     match_id INTEGER, coup TEXT, lances INTEGER, touches INTEGER, tues INTEGER);
 CREATE TABLE IF NOT EXISTS essais (
     match_id INTEGER, contexte TEXT, option TEXT, recompense REAL);
+CREATE TABLE IF NOT EXISTS physique (
+    perso_id INTEGER PRIMARY KEY, donnees TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS vies_match ON vies(match_id);
 CREATE INDEX IF NOT EXISTS remontees_perso ON remontees(perso_id);
 """
@@ -100,6 +103,21 @@ class BotDatabase:
         rows = [(ctx, opt, q, learner.n.get(ctx, {}).get(opt, 0))
                 for ctx, qs in learner.q.items() for opt, q in qs.items()]
         self._write("INSERT OR REPLACE INTO options VALUES (?, ?, ?, ?)", rows)
+
+    # ------------------------------------------------------------ physique des persos du bot
+    def load_physics(self) -> Dict[int, Dict]:
+        """Gravité, chute, vitesse en l'air, double saut, haut+B : mesurés en jouant, par perso."""
+        out: Dict[int, Dict] = {}
+        for kind, data in self._read("SELECT perso_id, donnees FROM physique"):
+            try:
+                out[int(kind)] = json.loads(data)
+            except ValueError:
+                pass
+        return out
+
+    def save_physics(self, physics: Dict[int, Dict]) -> None:
+        self._write("INSERT OR REPLACE INTO physique VALUES (?, ?)",
+                    [(k, json.dumps(v)) for k, v in physics.items()])
 
     # ------------------------------------------------------------ attaques
     def load_attacks(self) -> AttackBook:

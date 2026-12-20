@@ -40,6 +40,7 @@ from .characters import CharacterProfile, profile
 from .difficulty import Difficulty
 from .gamepad import NEUTRAL, Pad
 from .learner import OptionLearner
+from . import physics as PH
 from .profiler import OpponentProfile
 from .stage import StageModel
 from .telemetry import Fighter, GameState
@@ -53,7 +54,6 @@ HOLDING = {S.CATCH_WAIT, S.CATCH_PULL, S.CATCH_DASH_PULL}
 
 RUN_SPEED = 2.0       # unités par frame, valeur moyenne d'un dash
 HURT_RADIUS = 5.5     # demi-largeur approximative d'un perso
-UP_B_RANGE = 45.0     # distance où un haut+B moyen rattrape le rebord
 
 # Styles : (bonus d'agressivité, multiplicateurs de poids des options de neutre)
 STYLES: Dict[str, Tuple[float, Dict[str, float]]] = {
@@ -97,8 +97,10 @@ Option = Tuple[float, Callable[[], Action]]
 class Brain:
     def __init__(self, level: Difficulty, seed: Optional[int] = None, style: str = "equilibre",
                  drill: Optional[str] = None, learner: Optional[OptionLearner] = None,
-                 taunt: bool = True, intangible: bool = False, attacks: Optional[AttackBook] = None) -> None:
+                 taunt: bool = True, intangible: bool = False, attacks: Optional[AttackBook] = None,
+                 physics: Optional[PH.PhysicsTracker] = None) -> None:
         self.level = level
+        self.physics = physics if physics is not None else PH.PhysicsTracker()   # physique mesurée de ses persos
         self.attacks = attacks if attacks is not None else AttackBook()   # toutes les attaques déjà vues
         self.habit_seed: dict = {}
         self.memory_loader = None      # (perso du bot, perso adverse) -> ce que la base sait du matchup
@@ -281,6 +283,7 @@ class Brain:
         self.stage.steve_present = S.PICKEL_KIND in (bot.kind, real_opp.kind)
         self.stage.observe(bot)
         self.stage.observe(real_opp)
+        self.physics.observe(bot)
         self.attacks.observe(real_opp)      # apprend les attaques de l'adversaire...
         self.attacks.observe(bot)           # ...et celles de son propre perso
         self.char = profile(bot.kind)
@@ -393,6 +396,10 @@ class Brain:
                 and not self.action.name.startswith(("remontée", "double saut", "esquive", "saut",
                                                      "nair", "fair", "bair", "uair", "dair"))):
             self.action = None
+        if (self.action and not self.action.done and self.stage.offstage(bot)
+                and not self.action.name.startswith(("remontée", "double saut", "esquive"))
+                and not bot.helpless and not self._can_return(bot)):
+            self.action = None          # plus le temps de finir l'aérien : on rentre, sinon c'est la mort
         if self.action and not self.action.done and not self.action.interruptible:
             committed = (self.action.index < 2 or bot.on_ledge or self.stage.offstage(bot)
                          or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1))
@@ -487,7 +494,7 @@ class Brain:
         if good_di:
             if bot.percent > 80:
                 self.doing = "DI de survie"
-                lx, ly = center, 0.7            # vers la scène et vers le haut
+                lx, ly = self._survival_di(bot, center)
             else:
                 self.doing = "DI anti-combo"
                 lx, ly = sign(bot.x - opp.x), 0.0  # s'éloigner de l'adversaire
@@ -508,6 +515,19 @@ class Brain:
                     d = center if self.stage.near_edge(bot.x, 25) else 0.0
                     return Pad(shield=True, lx=d)
         return Pad(lx=lx, ly=ly)
+
+    @staticmethod
+    def _survival_di(bot: Fighter, center: float) -> Tuple[float, float]:
+        """La DI dévie l'éjection au plus quand le stick est perpendiculaire à la trajectoire.
+        Des deux perpendiculaires, on prend celle qui ramène vers la scène (éjection verticale)
+        ou vers le haut (éjection horizontale) : c'est ce qui fait vivre le plus longtemps."""
+        speed = math.hypot(bot.vx, bot.vy)
+        if speed < 0.8:
+            return center, 0.7          # éjection pas encore lancée (hitlag) : vers la scène et le haut
+        ux, uy = bot.vx / speed, bot.vy / speed
+        perps = [(-uy, ux), (uy, -ux)]
+        lx, ly = max(perps, key=lambda q: q[0] * center + 0.6 * q[1])
+        return lx, ly
 
     def _getup(self, bot: Fighter, opp: Fighter) -> Pad:
         if self.action and not self.action.done:
@@ -547,6 +567,8 @@ class Brain:
             "attaque": (1.0 if close else 0.4, A.ledge_attack),
             "lacher_aerien": (0.8, lambda: A.ledge_drop_aerial(toward)),
         }
+        if not self._can_return(replace(bot, on_ledge=False, grounded=False, vy=-1.0), after=20):
+            del options["lacher_aerien"]      # lâcher le rebord sans pouvoir revenir : non
         return self._pick("rebord_bot", options, bot, opp)
 
     # ----------------------------------------------------------- remontée
@@ -602,33 +624,57 @@ class Brain:
             self.doing = "pose un bloc pour remonter"
             return self._start(A.down_b())
 
-        # double saut dès qu'on chute sous la cible, ou qu'on est loin
-        if bot.jumps_left > 0 and bot.vy <= 0 and (below > -5 or dx > 60):
-            if not clumsy or self.rng.random() < 0.5:
-                return self._start(A.double_jump(toward))
-
-        # loin à l'horizontale mais pas trop bas : spécial côté (Fox, Falco, Luigi, Little Mac...)
-        if (self.char.side_b and not self._side_b_used and dx > 45
-                and -35 < below < 25 and (bot.jumps_left == 0 or dx > 80)):
+        # le planificateur simule toutes les remontées et dit quoi faire à CETTE frame :
+        # on garde ses ressources jusqu'au dernier moment sûr (moins prévisible, plus d'options)
+        adv = self._recovery_advice(bot, side, clumsy)
+        if adv.act == "dj":
+            self.doing = f"double saut ({self._recovery_plan})"
+            return self._start(A.double_jump(toward))
+        if adv.act == "side_b":
             self._side_b_used = True
+            self.doing = f"spécial côté ({self._recovery_plan})"
             return self._start(A.side_b_recovery(toward))
-
-        # haut+B quand le rebord est à portée (portée selon le perso)
-        reach = UP_B_RANGE * self.char.recovery * (1.4 if clumsy else 1.0) * (0.85 if self.careful_recovery else 1.0)
-        if self._recovery_plan == "bas":
-            reach *= 0.8                          # on attend plus tard, plus près
-        if bot.up_b_available and (dist < reach or (bot.jumps_left == 0 and below > 15)):
-            if bot.jumps_left == 0 or below > 10 or clumsy:
-                # orienté vers le rebord : plus on est loin à côté, plus on part en diagonale
-                angle = dx / max(1.0, dx + max(0.0, below))
-                return self._start(A.up_b(toward, 0.25 + 0.6 * angle))
+        if adv.act == "up_b":
+            angle = dx / max(1.0, dx + max(0.0, below))
+            self.doing = f"haut+B ({self._recovery_plan})"
+            return self._start(A.up_b(toward, 0.25 + 0.6 * angle))
 
         # dernier recours : esquive aérienne vers le rebord
         if bot.jumps_left == 0 and not bot.up_b_available and bot.airdodge_available and dist < 25:
             return self._start(A.air_dodge(toward, 0.6))
 
-        self.doing = f"dérive vers la scène ({self._recovery_plan})"
+        self.doing = (f"dérive vers la scène ({self._recovery_plan}, {adv.slack} f de marge)" if adv.safe
+                      else f"dérive vers la scène ({self._recovery_plan})")
         return Pad(lx=toward)
+
+    def _side_b_ok(self, bot: Fighter) -> bool:
+        return bool(self.char.side_b) and not self._side_b_used
+
+    def _phys(self, bot: Fighter) -> PH.CharPhysics:
+        return self.physics.get(bot.kind)
+
+    def _recovery_margin(self, bot: Fighter) -> int:
+        """Marge d'erreur du modèle : grande tant que la physique du perso n'est pas mesurée."""
+        p = self._phys(bot)
+        m = 5 if p.samples >= 20 else 12
+        if self.careful_recovery:
+            m += 6
+        return m
+
+    def _recovery_advice(self, bot: Fighter, side: float, clumsy: bool) -> PH.Advice:
+        goal = {"rebord": "rebord", "haut": "haut", "bas": "rebord"}.get(self._recovery_plan or "", "any")
+        margin = self._recovery_margin(bot)
+        if clumsy:
+            margin = max(0, margin - self.rng.randint(2, 8))    # les petits niveaux attendent trop
+        return PH.advise(PH.body_of(bot, self._side_b_ok(bot)), self._phys(bot),
+                         self.stage.ledge_x(side), self.stage.floor, side, goal, margin)
+
+    def _can_return(self, bot: Fighter, after: int = 0, drift: float = 0.0) -> bool:
+        """Avant d'aller hors de la scène : le bot pourra-t-il revenir ensuite ?"""
+        side = self.stage.side(bot.x + drift * after)
+        return PH.can_return(bot, self._phys(bot), self.stage.ledge_x(side), self.stage.floor, side,
+                             self._side_b_ok(bot), margin=self._recovery_margin(bot) + 4,
+                             after=after, drift=drift)
 
     # ----------------------------------------------------------- défense
     def _threat(self, bot: Fighter, opp: Fighter, horizon: int) -> Optional[int]:
@@ -1005,7 +1051,8 @@ class Brain:
         dy = opp.y - self.stage.floor
         if dx < 22 and -22 < dy < 2:
             return self._start(A.dsmash())                  # frappe sous le rebord
-        if dx < 28 and 0 <= dy < 25 and chance > 0.5:
+        if dx < 28 and 0 <= dy < 25 and chance > 0.5 and self._can_return(
+                replace(bot, grounded=False, vy=0.0), after=20, drift=side):
             return self._start(A.aerial("toward", side, bot.facing, short=True, drift_dir=0.0,
                                         fastfall=False))
         if bot.facing != side:
