@@ -158,3 +158,50 @@ def test_finds_its_white_glove_among_white_text_and_other_gloves():
     pilot._sleep = lambda s: True
     assert pilot.navigate(k, "aleatoire", lambda: game.in_match, capture=game.capture, timeout=10)
     assert abs(game.picked[0] - game.tile[0]) < 0.03 and abs(game.picked[1] - game.tile[1]) < 0.04
+
+
+def test_finds_its_hand_by_motion_without_ever_being_shown_it():
+    """Sa main n'a jamais été marquée : il pousse son stick, regarde ce qui bouge, et apprend son gant."""
+    game = GloveGame()
+    game.screen = "selection"
+    k = MenuKnowledge()
+    k.screens["selection"] = signature(game.capture())
+    game.screen = "resultats"
+    k.screens["resultats"] = signature(game.capture())
+    k.tiles["aleatoire"] = list(game.tile)
+    pilot = MenuPilot(game, lambda: False, lambda m: None)
+    pilot._sleep = lambda s: True
+    assert pilot.navigate(k, "aleatoire", lambda: game.in_match, capture=game.capture, timeout=10)
+    assert abs(game.picked[0] - game.tile[0]) < 0.03 and abs(game.picked[1] - game.tile[1]) < 0.04
+    assert k.hand is not None
+
+
+def test_results_screen_learns_several_examples():
+    """L'écran des résultats change selon le gagnant : chaque exemple montré s'ajoute aux autres."""
+    k = MenuKnowledge()
+    a = Image.new("RGB", (640, 360), (200, 40, 40))
+    b = Image.new("RGB", (640, 360), (40, 40, 200))
+    assert k.teach_screen("resultats", a) == 1
+    assert k.teach_screen("resultats", b) == 2
+    assert k.classify(a)[0] == "resultats" and k.classify(b)[0] == "resultats"
+
+
+def test_leaves_an_unknown_results_screen_and_learns_it():
+    """Résultats d'un autre gagnant (écran jamais vu) : A quand même, et il l'apprend pour la prochaine fois."""
+    game = FakeGame()
+    k = taught(game)
+    k.screens["resultats"] = [signature(Image.new("RGB", (640, 360), (250, 250, 250)))]   # autre gagnant
+    game.screen = "resultats"
+    pilot = MenuPilot(game, lambda: False, lambda m: None)
+    pilot._sleep = lambda s: True
+    clock = [0.0]
+    import bot.menus as menus
+    real = menus.time.monotonic
+    menus.time.monotonic = lambda: clock.__setitem__(0, clock[0] + 0.5) or clock[0]
+    try:
+        assert pilot.leave_results(k, lambda: False, capture=game.capture)
+    finally:
+        menus.time.monotonic = real
+    assert game.screen == "selection" and pilot.learned
+    game.screen = "resultats"
+    assert k.classify(game.capture())[0] == "resultats"

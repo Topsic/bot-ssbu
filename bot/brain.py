@@ -44,6 +44,7 @@ from .learner import OptionLearner
 from . import physics as PH
 from .profiler import OpponentProfile
 from .stage import StageModel
+from . import matchup as MU
 from .telemetry import Fighter, GameState
 
 BUSY_STATES = (S.ATTACKS | S.DODGES | S.GRABS
@@ -55,6 +56,8 @@ HOLDING = {S.CATCH_WAIT, S.CATCH_PULL, S.CATCH_DASH_PULL}
 
 RUN_SPEED = 2.0       # unités par frame, valeur moyenne d'un dash
 HURT_RADIUS = 5.5     # demi-largeur approximative d'un perso
+SMASH_CHARGE_MAX = 60  # un smash se charge au plus 60 frames, puis part tout seul
+SMASH_CANCEL_FRAMES = 7  # devant un smash chargé, seuls les coups plus rapides que ça le cassent
 
 # Styles : (bonus d'agressivité, multiplicateurs de poids des options de neutre)
 STYLES: Dict[str, Tuple[float, Dict[str, float]]] = {
@@ -146,6 +149,7 @@ class Brain:
         self.opp_char: CharacterProfile = profile(0)
         self._rolls: Dict[str, tuple] = {}
         self._opp_move_status = -1
+        self._charge_tick = -10
         self._opp_move_had_hitbox = False
         self._calm_frames = 0
         self._tech_lock = 0
@@ -158,6 +162,9 @@ class Brain:
         self._ledge_block_at = -9999      # Steve : dernier bloc posé sur le rebord
         self._last_mine = -9999
         self._trap_gap: Optional[int] = None
+        self._tether_used = False
+        self.matchup = MU.plan(0, 0)      # plan de jeu de CE perso contre CE perso (remontées, poids...)
+        self._mu_key: Optional[Tuple[int, int]] = None
 
     def set_level(self, level: Difficulty) -> None:
         if getattr(self, "rage", False):
@@ -171,7 +178,7 @@ class Brain:
         bonus = STYLES[self.style][0]
         if self.drill == "bouclier":
             return 1.0
-        return max(0.0, min(1.0, self.level.aggression + bonus))
+        return max(0.0, min(1.0, self.level.aggression + bonus + self.matchup.aggression))
 
     # ---------------------------------------------------------- utilitaires
     def _roll(self, key: str, chance: float, episode: int) -> bool:
@@ -279,7 +286,9 @@ class Brain:
 
     def _kill_percent(self, opp: Fighter) -> float:
         # plus l'adversaire est proche d'un bord, plus il meurt tôt
-        return 130.0 - 0.45 * min(abs(opp.x - self.stage.center), self.stage.edge + 20)
+        # zones de mort proches (Yoshi's Story, Smashville) : il meurt plus tôt ; loin (Destination Finale) : plus tard
+        base = 130.0 - 0.45 * min(abs(opp.x - self.stage.center), self.stage.edge + 20)
+        return base * self.stage.kill_scale() * self.matchup.kill_factor
 
     # ------------------------------------------------------------ boucle
     def step(self, state: GameState) -> Pad:
@@ -303,6 +312,9 @@ class Brain:
         self.attacks.observe(bot)           # ...et celles de son propre perso
         self.char = profile(bot.kind)
         self.opp_char = profile(real_opp.kind)
+        if self._mu_key != (bot.kind, real_opp.kind):
+            self._mu_key = (bot.kind, real_opp.kind)
+            self.matchup = MU.plan(bot.kind, real_opp.kind)
         opp = self._perceive()
         self._track_opp_move(opp)
         self.profile.observe(opp, abs(opp.x - bot.x))
@@ -427,6 +439,7 @@ class Brain:
         if bot.grounded or bot.on_ledge:
             self._side_b_used = False     # le spécial côté redevient disponible
             self._block_used = False
+            self._tether_used = False
 
         # debout sur un bloc hors de la scène : on rentre sur la scène avant qu'il ne casse
         if (bot.grounded and self.stage.floor_seen and not self.stage.over_stage(bot.x, 2)
@@ -639,6 +652,15 @@ class Brain:
             self.doing = "pose un bloc pour remonter"
             return self._start(A.down_b())
 
+        # perso à grappin (Samus, Zero Suit, Herbizarre, Link enfant...) : sous le rebord et à portée,
+        # la chope en l'air lance le grappin qui s'accroche tout seul au rebord
+        if (self.matchup.own_recovery == "grappin" and not self._tether_used and self._recovery_plan != "haut"
+                and dx < 32 and -4 < below < 28 and bot.vy <= 0.5
+                and not self.stage.ledge_covered(side) and not self._opp_holds_ledge(opp, side)):
+            self._tether_used = True
+            self.doing = "grappin vers le rebord"
+            return Pad(lx=toward, grab=True)
+
         # le planificateur simule toutes les remontées et dit quoi faire à CETTE frame :
         # on garde ses ressources jusqu'au dernier moment sûr (moins prévisible, plus d'options)
         adv = self._recovery_advice(bot, side, clumsy)
@@ -661,6 +683,10 @@ class Brain:
         self.doing = (f"dérive vers la scène ({self._recovery_plan}, {adv.slack} f de marge)" if adv.safe
                       else f"dérive vers la scène ({self._recovery_plan})")
         return Pad(lx=toward)
+
+    def _opp_holds_ledge(self, opp: Fighter, side: float) -> bool:
+        """L'adversaire est accroché à CE rebord : un grappin n'y trouverait pas de prise."""
+        return (opp.on_ledge or opp.status in S.LEDGE) and self.stage.side(opp.x) == side
 
     def _side_b_ok(self, bot: Fighter) -> bool:
         return bool(self.char.side_b) and not self._side_b_used
@@ -754,6 +780,12 @@ class Brain:
         dist = abs(opp.x - bot.x)
         grab_threat = opp.status in (S.CATCH, S.CATCH_DASH, S.CATCH_TURN) and dist < 20 and bot.grounded
         horizon = 3 + lv.lookahead
+        if opp.status in S.SMASH_CHARGE and dist < 70 and abs(opp.y - bot.y) < 45:
+            # smash chargé : il faut le traiter PENDANT la charge (le coup part quand il veut)
+            pad = self._vs_smash_charge(bot, opp)
+            if pad is not None:
+                self._calm_frames = 0
+                return pad
         t = self._threat(bot, opp, horizon)
         if t is None:
             # attaque déjà vue : on sait dès sa 1re frame si (et quand) elle va toucher
@@ -777,10 +809,6 @@ class Brain:
                 self._calm_frames += 1
                 self.doing = "sait que ce coup ne le touche pas"
                 return None
-        if opp.status in S.SMASH_CHARGE and (t is not None or abs(opp.x - bot.x) < 32):
-            pad = self._vs_smash_charge(bot, opp)
-            if pad is not None:
-                return pad
         startup = t is None and self._startup_threat(bot, opp)
         if t is None and not startup and not grab_threat:
             self._calm_frames += 1
@@ -853,24 +881,77 @@ class Brain:
         need = info.front + HURT_RADIUS + 3 + abs(opp.vx) * 4 - rel
         return 1.0 + max(0.0, need) / RUN_SPEED
 
+    def _smash_reach(self, opp: Fighter) -> Tuple[float, float, float]:
+        """Portée (devant, derrière, au-dessus) du smash qu'il charge : mesurée si déjà vue."""
+        default = {S.ATTACK_S4_HOLD: (26.0, 6.0, 18.0), S.ATTACK_LW4_HOLD: (22.0, 20.0, 10.0),
+                   S.ATTACK_HI4_HOLD: (14.0, 12.0, 34.0)}.get(opp.status, (24.0, 10.0, 20.0))
+        info = self.attacks.get(opp.kind, opp.status)
+        if info is None:
+            return default
+        return max(info.front, 8.0), max(info.back, 0.0), max(info.up, 10.0)
+
     def _vs_smash_charge(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
-        """L'adversaire charge un smash : il est immobile et vulnérable, mais le coup part à tout moment."""
+        """L'adversaire charge un smash : immobile, et un coup reçu annule la charge.
+        On le frappe si notre coup arrive avant qu'il puisse lâcher le sien (ou s'il nous tourne le dos),
+        sinon on se place juste hors de sa portée : il frappe dans le vide, et on punit le lag."""
         lv = self.level
-        if not bot.grounded or (bot.status in BUSY_STATES and bot.frames_left_in_move > 1):
-            return None
         dx = opp.x - bot.x
-        d = sign(dx)
-        if not self._roll("punish", lv.punish_chance, hash((opp.status, self.tick // 60))):
+        d = sign(dx) or 1.0
+        away = -d
+        face = opp.facing or 1.0
+        rel = -dx * face                                   # > 0 : le bot est devant lui
+        front, back, up = self._smash_reach(opp)
+        reach = front if rel >= 0 else back
+        dy = bot.y - opp.y
+        in_reach = abs(rel) <= reach + HURT_RADIUS + 4 and -8 < dy <= up + 4
+        left = max(0.0, SMASH_CHARGE_MAX - opp.action_frame)   # frames avant qu'il lâche de force
+        behind = rel < 0 and opp.status == S.ATTACK_S4_HOLD     # smash avant : rien derrière lui
+        if not bot.grounded:
+            if in_reach and not (bot.status in BUSY_STATES and bot.frames_left_in_move > 1):
+                self.action = None
+                self.doing = "s'écarte du smash chargé"
+                return Pad(lx=away)
             return None
-        self.action = None
-        if abs(dx) < 13:
-            self.doing = "punit le smash chargé"
-            return self._start(A.grab() if abs(opp.y - bot.y) < 6 else A.jab())
-        if not self.stage.near_edge(bot.x - d * 25, 0):
-            self.doing = "sort de la portée du smash"
-            return self._start(A.dash(-d, 6))
-        self.doing = "bouclier (smash chargé)"
-        return Pad(shield=True)
+        if bot.status in BUSY_STATES and bot.frames_left_in_move > 1:
+            return None
+        if self.action is not None and not self.action.done and self._charge_tick == self.tick - 1:
+            self._charge_tick = self.tick
+            return self.action.next_pad()                 # on finit ce qu'on a commencé contre la charge
+        self._charge_tick = self.tick
+        # 1. le frapper avant qu'il lâche : le coup reçu annule sa charge
+        if self._roll("punish", max(lv.punish_chance, lv.defend_chance), hash((opp.status, self.tick // 40))):
+            # devant lui il peut lâcher à tout moment : seulement nos coups les plus rapides ;
+            # derrière (smash avant), on a toute la charge pour frapper fort
+            limit = left if behind else min(left, SMASH_CANCEL_FRAMES + (3 if lv.key in ("parfait", "expert") else 0))
+            weights = {"grab": 3.0, "jab": 2.5, "dtilt": 2.0, "ftilt": 2.0, "utilt": 1.0, "nair": 1.0,
+                       "dash_grab": 2.0, "dash_attack": 1.5}
+            if behind or left > 25:
+                weights.update({"fsmash": 2.5 if behind else 0.0, "dsmash": 1.5 if behind else 0.0,
+                                "dash_attack": 2.0})
+            weights = {m: w for m, w in weights.items()
+                       if w > 0 and hc.time_to_hit(self.attacks, bot, m) <= limit}
+            if weights:
+                pad = self._choose_hit(bot, opp, weights, d, context="contre_smash_charge")
+                if pad is not None:
+                    self.doing = "casse la charge du smash"
+                    return pad
+            if behind and abs(dx) < 45:
+                run = int(max(1, min(12, (abs(dx) - 10) / RUN_SPEED)))
+                self.doing = "contourne le smash chargé"
+                return self._start(A.dash(d, run))
+        # 2. sinon : juste hors de portée, prêt à punir le coup dans le vide
+        if in_reach:
+            if not self.stage.near_edge(bot.x + away * 25, 0):
+                self.doing = "sort de la portée du smash"
+                need = reach + HURT_RADIUS + 6 - abs(rel)
+                return self._start(A.dash(away, int(max(2, min(10, 1 + need / RUN_SPEED)))))
+            self.doing = "bouclier (smash chargé)"
+            return Pad(shield=True)
+        if abs(rel) < reach + HURT_RADIUS + 14 and abs(dy) < 20:
+            self.action = None
+            self.doing = "attend le smash à la limite de sa portée"
+            return NEUTRAL
+        return None
 
     def _out_of_shield(self, bot: Fighter, opp: Fighter) -> Pad:
         lv = self.level
@@ -1233,9 +1314,18 @@ class Brain:
                 return self._do(A.walk(sign(stand_x - bot.x), 3), "le laisse tomber (il ne revient pas)")
             self.doing = "le laisse tomber (il ne revient pas)"
             return NEUTRAL
-        if rec is not None and rec.plan is not None and rec.plan.via == "scène":
-            # il revient par le haut : on l'attend là où il va se poser, prêt à punir l'atterrissage
-            land_x = edge_x - side * 14
+        tactic = self.matchup.edgeguard
+        chase = chance * self.matchup.chase
+        if (tactic == "frapper_charge" and opp.status == S.SPECIAL_HI and abs(opp.vx) + abs(opp.vy) < 1.2
+                and bot.grounded and abs(bot.x - edge_x) < 30):
+            # Fox / Falco / Wolf / Ness / Lucas : immobile pendant sa charge. On saute le frapper
+            # s'il le coup touche ET qu'on revient ; sinon on garde le rebord (2-frame plus haut)
+            chase = max(chase, 0.9)
+        if rec is not None and rec.plan is not None and rec.plan.via == "scène" or (
+                tactic == "attendre" and rec is not None and abs(opp.x - edge_x) > 25):
+            # il revient par le haut, ou il se téléporte / a trop de sauts : on l'attend là où il va
+            # se poser, prêt à punir l'atterrissage (au lieu de le poursuivre loin pour rien)
+            land_x = edge_x - side * (18 if tactic == "attendre" else 14)
             if abs(bot.x - land_x) > 6:
                 return self._do(A.dash(sign(land_x - bot.x), 3), "attend ton atterrissage")
 
@@ -1252,7 +1342,7 @@ class Brain:
             self.doing = "frappe au rebord"
             return pad
         # sortir le frapper en l'air : seulement si le coup touche ET qu'on peut revenir ensuite
-        if chance > 0.5 and self._can_return(replace(bot, grounded=False, vy=0.0), after=20, drift=side):
+        if chase > 0.5 and self._can_return(replace(bot, grounded=False, vy=0.0), after=20, drift=side):
             for jump in ("short", "full"):
                 ok = [m for m in ("fair", "nair", "bair", "dair")
                       if hc.will_connect(self.attacks, bot, opp, m, side, self.stage.floor, jump=jump,

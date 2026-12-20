@@ -28,6 +28,7 @@ class Settings:
     taunt: bool = True             # t-bag après avoir pris une vie
     punish_tbag: bool = True       # t-bag de l'adversaire -> furie (parfait + intouchable)
     auto_rematch: bool = True      # relance une partie tout seul à la fin du match
+    skip_results: bool = True      # appuie sur A sur l'écran des résultats (même sans relancer)
     char_choice: str = "aleatoire" # case prise par le bot dans la sélection (vision) ; "" = garder
     random_char: bool = True       # choisit un perso au hasard avant chaque partie
     random_path: list = field(default_factory=list)   # trajet du curseur vers la case « aléatoire »

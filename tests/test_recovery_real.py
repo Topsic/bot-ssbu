@@ -273,23 +273,28 @@ def test_punishes_or_escapes_a_charging_smash():
     brain = Brain(PERFECT, seed=1)
     learn_stage(brain, -70, 70, 0)
     brain.step(st(Fighter(x=0), Fighter(x=9, status=S.ATTACK_S4_HOLD, facing=-1), 300))
-    assert brain.doing in ("chope", "jab", "course", "bouclier (smash chargé)")
+    assert brain.doing in ("casse la charge du smash", "sort de la portée du smash", "bouclier (smash chargé)")
 
 
 # --- bilan de fin de match ---------------------------------------------------
 class _EndingReader:
-    """Faux Ryujinx : 700 frames de combat puis plus rien (écran des résultats)."""
+    """Faux Ryujinx : 700 frames de combat, l'adversaire perd ses 3 vies, puis plus rien (résultats).
+    Comme le vrai plugin, il ne relit plus les vies après « GAME! » : la dernière mort ne se voit
+    que par l'état « mort ». Avec dead=False, rien ne tombe : c'est une pause."""
 
-    def __init__(self, bot_index=1):
-        self.bot_index, self.address, self.n = bot_index, 1, 0
+    def __init__(self, bot_index=1, dead=True):
+        self.bot_index, self.address, self.n, self.dead = bot_index, 1, 0, dead
 
     def wait_next_frame(self, timeout=0.25):
         import time as _t
+        from bot import constants as S
         self.n += 1
         if self.n > 700:
             _t.sleep(0.01)
             return None
-        opp = Fighter(x=20, percent=self.n / 10, stocks=3 if self.n < 400 else 2)
+        stocks = 3 if self.n < 300 or not self.dead else (2 if self.n < 500 else 1)
+        status = S.DEAD if self.dead and self.n > 690 else 0
+        opp = Fighter(x=20, percent=self.n / 10, stocks=stocks, status=status)
         return st(Fighter(x=-20, stocks=3), opp, self.n)
 
     def read(self):
@@ -324,9 +329,33 @@ def test_report_is_written_when_frames_stop(tmp_path, monkeypatch):
     runner.stop()
     assert reports, runner.status.message
     assert "Vainqueur : bot" in reports[0]
+    assert "bot 3 - 0 toi" in reports[0]
     assert list((tmp_path / "BotSSBU" / "bilans").glob("match_*.txt"))
     from bot.database import BotDatabase
-    assert BotDatabase(tmp_path / "BotSSBU" / "bot.db").summary()["matchs"] == 1
+    summary = BotDatabase(tmp_path / "BotSSBU" / "bot.db").summary()
+    assert summary["matchs"] == 1 and summary["victoires_bot"] == 1
+
+
+def test_a_pause_does_not_end_the_match(tmp_path, monkeypatch):
+    """Le jeu en pause n'envoie plus de frames : ce n'est PAS la fin du match (sinon bilan faux)."""
+    import time as _t
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from bot.runner import BotRunner
+    from bot.settings import Settings
+
+    class Pad_:
+        active, message = True, ""
+        def send(self, p): pass
+        def release(self): pass
+        def press_raw(self, *b): pass
+
+    reports = []
+    runner = BotRunner(Settings(slot="2", learning=False), Pad_(),
+                       reader_factory=lambda i: _EndingReader(i, dead=False), on_report=reports.append)
+    runner.start()
+    _t.sleep(4.5)
+    runner.stop()
+    assert not reports
 
 
 # --- plateformes ---------------------------------------------------------------

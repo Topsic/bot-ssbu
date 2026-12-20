@@ -366,34 +366,40 @@ class App(ctk.CTk):
         from .screen import MenuKnowledge
         self.menus = MenuKnowledge.load(user_dir() / MENUS_FILE)
         ctk.CTkLabel(tab, justify="left", anchor="w", wraplength=600, text_color=GREY, font=theme.body(13), text=(
-            "Dans les menus, le bot regarde l'image de Ryujinx. Montre-lui les écrans une seule fois : "
-            "ensuite il relance les parties et choisit son perso tout seul.")).pack(fill="x", pady=(8, 0))
+            "Pour relancer les parties et choisir son perso, le bot regarde l'image de Ryujinx. "
+            "Deux minutes suffisent : il trouve sa main tout seul (il la bouge et regarde ce qui bouge) "
+            "et apprend l'écran des résultats en y appuyant sur A.")).pack(fill="x", pady=(8, 0))
 
         body, self.step1_state = self._step(
-            tab, 1, "Montre-lui les écrans",
-            "Va sur l'écran dans le jeu, puis clique sur le bouton qui correspond. "
+            tab, 1, "Va sur la sélection des persos",
+            "Dans le jeu, ouvre l'écran où l'on choisit les persos, puis clique ici. "
             "Ryujinx doit rester visible (pas caché derrière cette fenêtre).")
-        body.grid_columnconfigure((0, 1), weight=1, uniform="s")
         self.screen_btns = {}
-        for i, (name, text) in enumerate([("resultats", "Écran des résultats"), ("selection", "Sélection des persos"),
-                                          ("autre_A", "Autre écran → A"), ("autre_START", "Autre écran → +"),
-                                          ("autre_B", "Autre écran → B")]):
-            primary = name in ("resultats", "selection")
-            b = ctk.CTkButton(body, text=text, height=34,
-                              fg_color=theme.ACCENT if primary else theme.PANEL_2,
-                              hover_color=theme.ACCENT_HOVER if primary else theme.LINE,
-                              command=lambda n=name: self._teach_screen(n))
-            b.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 6) if i % 2 == 0 else (6, 0), pady=3)
+        b = ctk.CTkButton(body, text="J'y suis : retiens cet écran", height=38,
+                          command=lambda: self._teach_screen("selection"))
+        b.pack(fill="x")
+        self.screen_btns["selection"] = b
+        more = ctk.CTkFrame(body, fg_color="transparent")
+        more.pack(fill="x", pady=(8, 0))
+        ctk.CTkLabel(more, text="Facultatif, si un écran le bloque :", text_color=GREY,
+                     font=theme.body(12)).pack(anchor="w")
+        row = ctk.CTkFrame(more, fg_color="transparent")
+        row.pack(fill="x", pady=(2, 0))
+        for name, text in [("resultats", "Résultats"), ("autre_A", "Autre → A"),
+                           ("autre_START", "Autre → +"), ("autre_B", "Autre → B")]:
+            b = ctk.CTkButton(row, text=text, height=30, width=120, fg_color=theme.PANEL_2,
+                              hover_color=theme.LINE, command=lambda n=name: self._teach_screen(n))
+            b.pack(side="left", padx=(0, 6))
             self.screen_btns[name] = b
 
         body, self.step2_state = self._step(
-            tab, 2, "Marque son curseur et la case « ? »",
-            "Sur la sélection des persos, ouvre une capture et clique sur le bout du doigt de la main du bot "
-            "(le gant avec « P2 »), puis sur la case « ? » (et sur d'autres persos si tu veux lui en imposer un).")
+            tab, 2, "Montre-lui où sont les cases",
+            "Ouvre la capture de la sélection des persos et clique sur la case « ? » (aléatoire). "
+            "Pour lui imposer un perso : choisis-le dans la liste, puis clique sur sa case.")
         ctk.CTkButton(body, text="Ouvrir la capture", height=34, command=self._open_marker).pack(anchor="w")
 
         body, self.step3_state = self._step(tab, 3, "Choisis son perso et teste",
-                                            "Le test va de l'écran actuel jusqu'au lancement de la partie.")
+                                            "Le test part de l'écran actuel et va jusqu'au lancement de la partie.")
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(fill="x")
         ctk.CTkLabel(row, text="Le bot prend", text_color=GREY).pack(side="left", padx=(0, 10))
@@ -403,6 +409,9 @@ class App(ctk.CTk):
         self.choice_menu.pack(side="left")
         ctk.CTkButton(row, text="Tester maintenant", height=32, fg_color=theme.PANEL_2, hover_color=theme.LINE,
                       command=self._test_menus).pack(side="right")
+        skip = ctk.BooleanVar(value=self.settings.skip_results)
+        ctk.CTkSwitch(body, text="Passer l'écran des résultats (appuie sur A)", variable=skip,
+                      command=lambda: self._set("skip_results", skip.get())).pack(anchor="w", pady=(10, 0))
 
         diag = ctk.CTkFrame(tab, fg_color="transparent")
         diag.pack(fill="x", pady=(12, 0))
@@ -446,12 +455,12 @@ class App(ctk.CTk):
         seen = (f"Écran reconnu : {screen} (écart {dist:.0f}, limite {vision.SAME_SCREEN:.0f})" if name
                 else f"Écran PAS reconnu (le plus proche est à {dist:.0f}, limite {vision.SAME_SCREEN:.0f})")
         cur = ((f"sa main : trouvée (cercle rouge)" if hands else "sa main : PAS trouvée") if k.has_hand()
-               else "sa main n'est pas encore marquée (étape 2)")
+               else "sa main : pas encore vue (il la cherchera en la bougeant)")
         self.menus_msg.configure(text=f"{seen}\n{cur}\nImage : {path}", text_color=GREY)
 
     def _menus_can_pick(self) -> bool:
         k = self.menus
-        return k.ready() and k.has_hand() and self.settings.char_choice in k.tiles
+        return k.ready() and self.settings.char_choice in k.tiles
 
     @staticmethod
     def _choice_label(value: str) -> str:
@@ -464,13 +473,15 @@ class App(ctk.CTk):
         self._set("char_choice", {"Aléatoire": "aleatoire", "Garder le même": ""}.get(value, value))
 
     def _menus_status(self, extra: str = "") -> None:
+        from .screen import samples
         k = self.menus
         done, todo = ("✓ fait", GREEN), ("à faire", WARN_BTN)
         for name, btn in self.screen_btns.items():
-            base = btn.cget("text").removeprefix("✓ ")
-            btn.configure(text=("✓ " + base) if name in k.screens else base)
+            base = btn.cget("text").removeprefix("✓ ").split(" (")[0]
+            n = len(samples(k.screens.get(name)))
+            btn.configure(text=base if not n else ("✓ " + base + (f" ({n})" if n > 1 else "")))
         s1 = done if k.ready() else todo
-        s2 = done if k.has_hand() and k.tiles else todo
+        s2 = done if "aleatoire" in k.tiles else todo
         s3 = ("prêt", GREEN) if s1 is done and s2 is done else ("en attente des étapes 1 et 2", GREY)
         for label, (text, color) in ((self.step1_state, s1), (self.step2_state, s2), (self.step3_state, s3)):
             label.configure(text=text, text_color=color)
@@ -482,53 +493,57 @@ class App(ctk.CTk):
         if img is None:
             self._menus_status("Fenêtre Ryujinx introuvable : ouvre le jeu et laisse sa fenêtre visible.")
             return
-        self.menus.screens[name] = vision.signature(img)
+        n = self.menus.teach_screen(name, img)
         self.menus.save(user_dir() / MENUS_FILE)
-        self._menus_status(f"Écran « {name} » appris.")
+        label = {"selection": "sélection des persos", "resultats": "résultats"}.get(name, name)
+        self._menus_status(f"Écran « {label} » appris ({n} exemple{'s' if n > 1 else ''})."
+                           + ("  Étape suivante : ouvre la capture." if name == "selection" else ""))
 
     def _open_marker(self) -> None:
-        """Capture de la sélection des persos : tu cliques sur le curseur du bot et sur les cases."""
+        """Capture de la sélection des persos : tu cliques sur les cases (et, si tu veux, sur sa main)."""
         from PIL import ImageTk
         from . import screen as vision
+        from .characters import NAMES
         img = vision.capture()
         if img is None:
             self._menus_status("Fenêtre Ryujinx introuvable : va sur la sélection des persos, fenêtre visible.")
             return
         win = ctk.CTkToplevel(self)
-        win.title("Marque le curseur du bot et les cases")
+        win.title("Clique sur les cases")
         win.attributes("-topmost", True)
         w = 960
         h = int(img.height * w / img.width)
         photo = ImageTk.PhotoImage(img.resize((w, h)))
-        mode = ctk.StringVar(value="curseur")
+        mode = ctk.StringVar(value="case ?")
         bar = ctk.CTkFrame(win, fg_color="transparent")
         bar.pack(fill="x", padx=6, pady=4)
-        ctk.CTkSegmentedButton(bar, variable=mode, values=["curseur", "case ?", "perso nommé"]).pack(side="left")
-        name = ctk.CTkEntry(bar, placeholder_text="nom du perso (ex : Mario)", width=180)
-        name.pack(side="left", padx=6)
-        info = ctk.CTkLabel(bar, text="1) « curseur » : clique sur le BOUT DU DOIGT du curseur du bot.  "
-                                       "2) « case ? » : clique sur la case aléatoire.")
+        ctk.CTkSegmentedButton(bar, variable=mode, values=["case ?", "un perso", "sa main (facultatif)"]).pack(side="left")
+        names = sorted(set(NAMES.values()), key=str.lower)
+        who = ctk.CTkOptionMenu(bar, values=names, width=190, command=lambda _v: mode.set("un perso"))
+        who.set(names[0])
+        who.pack(side="left", padx=6)
+        info = ctk.CTkLabel(bar, text="Clique sur la case « ? ». Pour un perso : choisis-le dans la liste, "
+                                       "puis clique sur sa case.")
         info.pack(side="left", padx=6)
         canvas = ctk.CTkCanvas(win, width=w, height=h, highlightthickness=0)
         canvas.pack()
         canvas.create_image(0, 0, image=photo, anchor="nw")
         canvas.image = photo
+        for label, (x, y) in self.menus.tiles.items():      # ce qu'il sait déjà
+            canvas.create_rectangle(x * w - 8, y * h - 8, x * w + 8, y * h + 8, outline="#3cff78", width=2)
 
         def click(ev) -> None:
             fx, fy = ev.x / w, ev.y / h
             m = mode.get()
-            if m == "curseur":
+            if m.startswith("sa main"):
                 ok = self.menus.teach_cursor(img, fx, fy)
-                info.configure(text="Curseur appris." if ok else
-                               "Couleur du curseur pas trouvée : clique au milieu de la partie colorée du curseur.")
+                info.configure(text="Main apprise." if ok else
+                               "Main pas trouvée ici : clique sur le bout du doigt du gant « P2 ».")
             elif m == "case ?":
                 self.menus.tiles["aleatoire"] = [fx, fy]
-                info.configure(text="Case « ? » apprise.")
+                info.configure(text="Case « ? » apprise. Ferme la fenêtre ou marque un perso.")
             else:
-                label = name.get().strip()
-                if not label:
-                    info.configure(text="Tape d'abord le nom du perso.")
-                    return
+                label = who.get()
                 self.menus.tiles[label] = [fx, fy]
                 info.configure(text=f"Case « {label} » apprise.")
             canvas.create_oval(ev.x - 6, ev.y - 6, ev.x + 6, ev.y + 6, outline="#ff3355", width=3)
