@@ -30,6 +30,7 @@ from . import actions as A
 from . import constants as S
 from .attackbook import AttackBook
 from . import hitcheck as hc
+from . import spacing as SP
 from .journal import MatchJournal
 STEVE = 88       # Steve / Alex / Zombie / Enderman
 BLOCK_RESERVE = 3   # Steve garde toujours de quoi poser 3 blocs pour remonter
@@ -1357,6 +1358,10 @@ class Brain:
             self.doing = "saute le bloc"
             return self._start(A.jump(d))
 
+        pad = self._spacing(bot, opp)
+        if pad is not None:
+            return pad
+
         if adx > 50:
             target = self.stage.clamp(opp.x)
             if self.rng.random() < 0.15:
@@ -1419,10 +1424,81 @@ class Brain:
                    for name, (move, w, build) in candidates.items()
                    if w > 0 and self._connects(bot, opp, move, d)}
         if not options:
+            zone = SP.threat_zone(self.attacks, opp.kind, self.level.reaction_max)
+            back_ok = not self.stage.near_edge(bot.x - d * 18, 0)
+            if adx < zone and back_ok and SP.own_reach(self.attacks, bot.kind) < zone - 2:
+                # il touche plus loin que nous : avancer à pied dans sa portée, c'est se faire frapper
+                self.doing = "sort de ta portée"
+                return self._start(A.dash(-d, 4))
             # trop loin pour toucher : on avance jusqu'au bout de la portée, sans frapper dans le vide
             self.doing = "se met à portée"
             return self._start(A.walk(d, 3))
         return self._pick("proche", options, bot, opp)
+
+    # ------------------------------------------------------------ espacement
+    def _spacing(self, bot: Fighter, opp: Fighter) -> Optional[Pad]:
+        """Jeu à la limite de sa portée : couper son approche, contrer son saut, reculer hors de sa
+        portée, ou attendre juste à l'extérieur qu'il se découvre. None : rien de spécial à faire."""
+        lv = self.level
+        if not bot.grounded or self.stage.offstage(opp, margin=4) or opp.status in S.NOT_IN_PLAY:
+            return None
+        if self.rng.random() > lv.punish_chance:
+            return None                       # les petits niveaux ne lisent pas l'espacement
+        dx = opp.x - bot.x
+        adx, dy, d = abs(dx), opp.y - bot.y, sign(dx) or 1.0
+        zone = SP.threat_zone(self.attacks, opp.kind, lv.reaction_max)
+        mine = SP.own_reach(self.attacks, bot.kind)
+        closing = SP.closing_speed(bot, opp)
+        back_ok = not self.stage.near_edge(bot.x - d * 18, 0)
+        kill = opp.percent >= self._kill_percent(opp)
+
+        # 1. il saute vers nous : on le frappe en l'air (anti-air) ou on recule hors de son aérien
+        if not opp.grounded and 0 < dy < 40 and adx < zone + 22 and (closing > 0.3 or adx < 14):
+            w = {"utilt": 2.5, "usmash": 3.0 if kill else 1.5, "uair": 2.0, "nair": 1.5}
+            pad = self._choose_hit(bot, opp, w, d, "anti_air")
+            if pad is not None:
+                self.doing = "anti-air"
+                return pad
+            if back_ok and adx < zone + 8:
+                self.doing = "recule hors de ton aérien"
+                return self._start(A.dash(-d, 5))
+            return None
+
+        if not opp.grounded or abs(dy) > 8 or opp.status in BUSY_STATES:
+            return None
+
+        # 2. il fonce sur nous : on lance le coup qui le cueille à l'arrivée
+        if closing > 0.8 and adx < zone + 25:
+            w = {"ftilt": 2.5, "dtilt": 2.0, "jab": 1.5, "grab": 1.0,
+                 "fsmash": 2.5 if kill else 0.0, "dsmash": 1.0 if kill else 0.0}
+            pad = self._choose_hit(bot, opp, w, d, "coupe_approche")
+            if pad is not None:
+                self.doing = "coupe ton approche"
+                return pad
+            soon = SP.frames_until_inside(bot, opp, zone)
+            if soon is not None and soon < 8 and back_ok:
+                self.doing = "recule devant ta course"
+                return self._start(A.dash(-d, 4))
+            return None
+
+        # 3. dans sa portée sans pouvoir frapper le premier : on en sort
+        if adx < zone and mine < zone - 2 and back_ok:
+            self.doing = "sort de ta portée"
+            return self._start(A.dash(-d, 4))
+
+        # 4. juste à l'extérieur de sa portée : on attend qu'il se découvre, on le provoque, ou on y va
+        if zone <= adx < zone + SP.BAND and adx > mine - 2:
+            aggr = self.aggression
+            options: Dict[str, Option] = {
+                "attend": (2.0 * (1 - aggr) + 0.5, lambda: A.idle(5)),
+                "dash_dance": (1.5 if back_ok else 0.0, lambda: A.dash_dance(d, 2)),
+                "recule": (1.0 * (1 - aggr) if back_ok else 0.0, lambda: A.walk(-d, 5)),
+                "avance": (1.2 * aggr, lambda: A.walk(d, 4)),
+                "bouclier": (0.4, lambda: A.shield(8)),
+            }
+            self.doing = "à la limite de ta portée"
+            return self._pick("limite", options, bot, opp)
+        return None
 
     def _drill_punish(self, bot: Fighter, opp: Fighter) -> Pad:
         """Entraînement punition : le bot lance des attaques lentes à portée puis reste dans son lag."""
