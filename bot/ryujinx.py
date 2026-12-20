@@ -14,7 +14,8 @@ import time
 from array import array
 from typing import Callable, Iterator, Optional, Tuple
 
-from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, PACKET_V1_SIZE, TELEMETRY_MAGIC,
+from .telemetry import (COMMANDS_OFFSET, FRAME_COUNT_OFFSET, PACKET_SIZE, PACKET_V1_SIZE, PACKET_V2_SIZE,
+                        TELEMETRY_MAGIC, COMMAND_READ_PROJECTILES,
                         GameState, parse_packet)
 
 PROCESS_NAMES = ("Ryujinx.exe", "Ryujinx.Ava.exe", "Ryujinx")
@@ -157,10 +158,12 @@ class RyujinxReader:
 
     def _read_packet(self, addr: int) -> bytes:
         """Le paquet complet ; un ancien plugin a un paquet plus court (on ne lit pas au-delà s'il le faut)."""
-        try:
-            return self.pm.read_bytes(addr, PACKET_SIZE)
-        except Exception:
-            return self.pm.read_bytes(addr, PACKET_V1_SIZE)
+        for size in (PACKET_SIZE, PACKET_V2_SIZE):
+            try:
+                return self.pm.read_bytes(addr, size)
+            except Exception:
+                pass
+        return self.pm.read_bytes(addr, PACKET_V1_SIZE)
 
     def _valid(self, addr: int) -> bool:
         try:
@@ -185,12 +188,18 @@ class RyujinxReader:
 
     def set_intangible(self, player_index: int, on: bool) -> bool:
         """Demande au plugin de rendre le joueur intangible (les coups le traversent). Renvoie True si écrit."""
+        return self._set_command(1 << player_index, on)
+
+    def set_read_projectiles(self, on: bool) -> bool:
+        """Demande au plugin de lire les projectiles (option expérimentale). Renvoie True si écrit."""
+        return self._set_command(COMMAND_READ_PROJECTILES, on)
+
+    def _set_command(self, bit: int, on: bool) -> bool:
         if self.address is None or self.pm is None:
             return False
         addr = self.address + COMMANDS_OFFSET
         try:
             current = self.pm.read_bytes(addr, 1)[0]
-            bit = 1 << player_index
             value = (current | bit) if on else (current & ~bit & 0xFF)
             if value != current:
                 self.pm.write_bytes(addr, bytes([value]), 1)

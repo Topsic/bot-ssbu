@@ -14,8 +14,11 @@ from typing import Dict, List, Optional, Tuple
 from . import constants as S
 
 TELEMETRY_MAGIC = b"SSBUAI_V"
-TELEMETRY_VERSION = 2          # 2 : ressources et blocs de Steve à la fin du paquet
-OLD_TELEMETRY_VERSION = 1      # plugin pas encore mis à jour : tout marche, sauf ce qui concerne Steve
+TELEMETRY_VERSION = 3          # 3 : projectiles à la fin du paquet
+STEVE_TELEMETRY_VERSION = 2    # 2 : ressources et blocs de Steve (pas de projectiles)
+OLD_TELEMETRY_VERSION = 1      # plugin pas encore mis à jour : tout marche, sauf Steve et les projectiles
+MAX_PROJECTILES = 4            # par joueur
+COMMAND_READ_PROJECTILES = 0x04   # bit de `commands` : le plugin lit les projectiles
 MAX_HITBOXES = 4
 MAX_PLATFORMS = 6
 MAX_BLOCKS = 8
@@ -110,12 +113,31 @@ class RawPacketV1(ctypes.LittleEndianStructure):
     ]
 
 
-class RawPacket(ctypes.LittleEndianStructure):
+class RawPacketV2(ctypes.LittleEndianStructure):
     _pack_ = 1
     _fields_ = RawPacketV1._fields_ + [("pickel", RawPickel * 2)]
 
 
+class RawProjectile(ctypes.LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("active", ctypes.c_uint8), ("article", ctypes.c_uint8), ("_pad", ctypes.c_uint16),
+                ("x", ctypes.c_float), ("y", ctypes.c_float), ("vx", ctypes.c_float), ("vy", ctypes.c_float),
+                ("radius", ctypes.c_float), ("damage", ctypes.c_float)]
+
+
+class RawProjectiles(ctypes.LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("count", ctypes.c_uint8), ("_pad", ctypes.c_uint8 * 3),
+                ("items", RawProjectile * MAX_PROJECTILES)]
+
+
+class RawPacket(ctypes.LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = RawPacketV2._fields_ + [("projectiles", RawProjectiles * 2)]
+
+
 PACKET_SIZE = ctypes.sizeof(RawPacket)
+PACKET_V2_SIZE = ctypes.sizeof(RawPacketV2)
 PACKET_V1_SIZE = ctypes.sizeof(RawPacketV1)
 FRAME_COUNT_OFFSET = RawPacket.frame_count.offset
 COMMANDS_OFFSET = RawPacket.commands.offset
@@ -188,11 +210,25 @@ class Fighter:
 
 
 @dataclass(slots=True)
+class Projectile:
+    """Un objet lancé qui peut toucher (boule de feu, flèche, bombe...) : sa plus grosse hitbox."""
+    x: float
+    y: float
+    vx: float = 0.0
+    vy: float = 0.0
+    radius: float = 3.0
+    damage: float = 0.0
+    article: int = 0
+
+
+@dataclass(slots=True)
 class GameState:
     frame: int
     in_match: bool
     bot: Fighter
     opp: Fighter
+    opp_projectiles: List[Projectile] = field(default_factory=list)
+    bot_projectiles: List[Projectile] = field(default_factory=list)
 
 
 def _fighter(raw: RawFighter, pickel: Optional[RawPickel] = None) -> Fighter:
@@ -249,8 +285,13 @@ def parse_packet(data: bytes, bot_index: int) -> Optional[GameState]:
     head = RawPacketV1.from_buffer_copy(data[:PACKET_V1_SIZE])
     if head.magic != TELEMETRY_MAGIC:
         return None
+    shots: List[List[Projectile]] = [[], []]
     if head.version == TELEMETRY_VERSION and len(data) >= PACKET_SIZE:
         pkt = RawPacket.from_buffer_copy(data[:PACKET_SIZE])
+        pickel = [pkt.pickel[0], pkt.pickel[1]]
+        shots = [_projectiles(pkt.projectiles[0]), _projectiles(pkt.projectiles[1])]
+    elif head.version == STEVE_TELEMETRY_VERSION and len(data) >= PACKET_V2_SIZE:
+        pkt = RawPacketV2.from_buffer_copy(data[:PACKET_V2_SIZE])
         pickel = [pkt.pickel[0], pkt.pickel[1]]
     elif head.version == OLD_TELEMETRY_VERSION:
         pkt, pickel = head, [None, None]
@@ -261,11 +302,20 @@ def parse_packet(data: bytes, bot_index: int) -> Optional[GameState]:
         in_match=bool(pkt.is_in_match),
         bot=_fighter(pkt.fighters[bot_index], pickel[bot_index]),
         opp=_fighter(pkt.fighters[1 - bot_index], pickel[1 - bot_index]),
+        opp_projectiles=shots[1 - bot_index],
+        bot_projectiles=shots[bot_index],
     )
 
 
+def _projectiles(raw: RawProjectiles) -> List[Projectile]:
+    n = min(int(raw.count), MAX_PROJECTILES)
+    return [Projectile(p.x, p.y, p.vx, p.vy, max(1.0, p.radius), p.damage, int(p.article))
+            for p in raw.items[:n] if p.active]
+
+
 def build_packet(frame: int, fighters: Tuple[dict, dict], in_match: bool = True,
-                 steve: Tuple[Optional[dict], Optional[dict]] = (None, None)) -> bytes:
+                 steve: Tuple[Optional[dict], Optional[dict]] = (None, None),
+                 projectiles: Tuple[list, list] = ([], [])) -> bytes:
     """Fabrique un paquet binaire (utile pour les tests et le mode démo).
     steve[i] : {"materials": {...}, "blocks": [(x, y), ...]} pour un Steve."""
     pkt = RawPacket()
@@ -278,6 +328,14 @@ def build_packet(frame: int, fighters: Tuple[dict, dict], in_match: bool = True,
         p.block_count = len(blocks)
         for k, (x, y) in enumerate(blocks):
             p.blocks[k].active, p.blocks[k].x, p.blocks[k].y = 1, x, y
+    for i in range(2):
+        shots = list(projectiles[i])[:MAX_PROJECTILES]
+        pkt.projectiles[i].count = len(shots)
+        for k, p in enumerate(shots):
+            item = pkt.projectiles[i].items[k]
+            item.active = 1
+            for key, value in p.items():
+                setattr(item, key, value)
     pkt.magic = TELEMETRY_MAGIC
     pkt.version = TELEMETRY_VERSION
     pkt.frame_count = frame

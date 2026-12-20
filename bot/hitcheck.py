@@ -72,30 +72,101 @@ def reach_of(book, kind: int, move: str) -> Reach:
     return Reach(info.startup, info.front, info.back if base.back else 0.0, info.up, info.down, base.forward)
 
 
+KB_DECAY = 0.051        # l'éjection ralentit de 0,051 unité par frame (règle d'Ultimate)
+OPP_MAX_FALL = 1.7      # vitesse de chute d'un perso moyen
+JUMP_PREP = {"short": 4, "full": 7}   # frames entre l'appui et l'aérien (saut court / complet, cf. actions.aerial)
+AERIALS = ("nair", "fair", "bair", "uair", "dair")
+
+
 def predict(opp: Fighter, frames: float, floor: float) -> Tuple[float, float]:
-    """Position de l'adversaire dans `frames` frames (élan + gravité, sans passer sous le sol)."""
-    x = opp.x + opp.vx * frames
+    """Position de l'adversaire dans `frames` frames.
+    Éjecté (hitstun, culbute) : sa vitesse d'éjection ralentit à chaque frame pendant que la gravité
+    le rattrape. Sinon : élan + gravité. Jamais sous le sol."""
+    n = int(round(frames))
     if opp.grounded:
-        return x, opp.y
-    y = opp.y + opp.vy * frames - 0.5 * GRAVITY * frames * frames
-    return x, max(floor if opp.y >= floor - 1 else -1e9, y)
+        return opp.x + opp.vx * frames, opp.y
+    ground = floor if opp.y >= floor - 1 else -1e9
+    if opp.in_hitstun or opp.status in S.TUMBLE:
+        x, y, kx, ky, gy = opp.x, opp.y, opp.vx, opp.vy, 0.0
+        for _ in range(n):
+            mag = (kx * kx + ky * ky) ** 0.5
+            if mag > KB_DECAY:
+                k = (mag - KB_DECAY) / mag
+                kx, ky = kx * k, ky * k
+            else:
+                kx = ky = 0.0
+            gy = max(-OPP_MAX_FALL, gy - GRAVITY)
+            x, y = x + kx, y + ky + gy
+            if y <= ground:
+                return x, ground
+        return x, y
+    vy, y = opp.vy, opp.y
+    for _ in range(n):
+        vy = max(-OPP_MAX_FALL, vy - GRAVITY)
+        y += vy
+    return opp.x + opp.vx * frames, max(ground, y)
+
+
+def prep_frames(move: str, bot: Fighter, jump: Optional[str] = None, run: int = 0) -> int:
+    """Frames avant que le coup commence vraiment (saut depuis le sol, course)."""
+    if move in AERIALS and bot.grounded:
+        return JUMP_PREP[jump or "short"]
+    if move.startswith("dash"):
+        return run
+    return 0
+
+
+def time_to_hit(book, bot: Fighter, move: str, jump: Optional[str] = None, run: int = 0) -> int:
+    """Frames entre maintenant et la sortie de la hitbox."""
+    return prep_frames(move, bot, jump, run) + int(reach_of(book, bot.kind, move).startup)
+
+
+def bot_position(bot: Fighter, frames: int, phys=None, jump: Optional[str] = None,
+                 drift: float = 0.0) -> Tuple[float, float]:
+    """Où sera le bot dans `frames` frames : au sol, en l'air, ou après un saut depuis le sol."""
+    g = phys.gravity if phys is not None else GRAVITY
+    fall = phys.max_fall if phys is not None else OPP_MAX_FALL
+    air = phys.air_speed if phys is not None else 1.0
+    x, y, vy = bot.x, bot.y, bot.vy
+    vx = bot.vx
+    t = 0
+    if bot.grounded and jump is None:
+        return x, y
+    if bot.grounded:
+        t = 3                                   # accroupi avant le saut
+        vy = (phys.fh_speed if phys is not None else 2.55) if jump == "full" else \
+            (phys.sh_speed if phys is not None else 1.75)
+    for _ in range(t, frames):
+        vx += max(-0.06, min(0.06, drift * air - vx))
+        vy = max(-fall, vy - g)
+        x, y = x + vx, y + vy
+    return x, y
 
 
 def will_connect(book, bot: Fighter, opp: Fighter, move: str, direction: float, floor: float,
-                 margin: float = 1.5) -> bool:
+                 margin: float = 1.5, jump: Optional[str] = None, run: int = 0, phys=None,
+                 drift: float = 0.0) -> bool:
     """Le coup `move` lancé maintenant (vers `direction`) touchera-t-il l'adversaire ?"""
     r = reach_of(book, bot.kind, move)
-    ox, oy = predict(opp, r.startup, floor)
-    bx = bot.x + direction * r.forward
-    by = bot.y
-    if not bot.grounded:
-        by = bot.y + bot.vy * r.startup - 0.5 * GRAVITY * r.startup * r.startup
-        bx += bot.vx * r.startup
+    t = time_to_hit(book, bot, move, jump, run)
+    ox, oy = predict(opp, t, floor)
+    if bot.grounded and move not in AERIALS:
+        bx, by = bot.x + direction * r.forward, bot.y
+    else:
+        bx, by = bot_position(bot, t, phys, jump if bot.grounded else None, drift)
     rel = (ox - bx) * direction                     # > 0 : devant le bot
     if not (-r.back - BODY_HALF_WIDTH - margin <= rel <= r.front + BODY_HALF_WIDTH + margin):
         return False
     lo, hi = oy - by, oy - by + BODY_HEIGHT         # le corps de l'adversaire, relatif aux pieds du bot
     return hi >= r.down - margin and lo <= r.up + margin
+
+
+def true_combo(book, bot: Fighter, opp: Fighter, move: str, jump: Optional[str] = None, run: int = 0,
+               lag: float = 0.0) -> bool:
+    """Le coup sort avant que l'adversaire puisse agir : il ne peut ni esquiver ni mettre son bouclier."""
+    if not opp.in_hitstun:
+        return False
+    return lag + time_to_hit(book, bot, move, jump, run) <= opp.hitstun_left + 1
 
 
 def best_spacing(book, kind: int, move: str) -> float:

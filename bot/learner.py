@@ -57,6 +57,7 @@ class OptionLearner:
     n: Dict[str, Dict[str, int]] = field(default_factory=dict)
     pending: List[_Pending] = field(default_factory=list)
     updates: int = 0
+    log: Optional[list] = None   # journal du match : (contexte, option, récompense) à enregistrer
 
     # ------------------------------------------------------------ choix
     def choose(self, context: str, options: Sequence[str], priors: Sequence[float],
@@ -105,6 +106,8 @@ class OptionLearner:
         self.pending = still[-32:]
 
     def _update(self, context: str, option: str, reward: float) -> None:
+        if self.log is not None and "|k" in context:
+            self.log.append((context, option, round(float(reward), 3)))
         general = _general(context)
         if general:
             self._update(general, option, reward)   # l'expérience sert aussi contre les autres persos

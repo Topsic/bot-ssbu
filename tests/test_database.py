@@ -115,3 +115,16 @@ def test_brain_page_with_an_empty_database(tmp_path):
     from bot.brainmap import collect, render
     html = render(collect(BotDatabase(tmp_path / "vide.db")))
     assert "Le cerveau du bot" in html
+
+
+def test_physics_measures_are_kept_between_sessions(tmp_path):
+    from bot.database import BotDatabase
+    from bot.physics import PhysicsTracker
+    db = BotDatabase(tmp_path / "bot.db")
+    t = PhysicsTracker()
+    t.get(24).gravity = 0.13
+    t.get(24).samples = 9
+    db.save_physics(t.export())
+    db.close()
+    again = PhysicsTracker(BotDatabase(tmp_path / "bot.db").load_physics())
+    assert again.get(24).gravity == 0.13

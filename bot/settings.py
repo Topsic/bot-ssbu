@@ -32,6 +32,7 @@ class Settings:
     random_char: bool = True       # choisit un perso au hasard avant chaque partie
     random_path: list = field(default_factory=list)   # trajet du curseur vers la case « aléatoire »
     intangible: bool = False       # Intouchable : le plugin rend le bot intangible (les coups le traversent)
+    projectiles: bool = False      # expérimental : le plugin lit les projectiles (désactivable si le jeu plante)
     learning: bool = True          # apprentissage en direct (God Mode et Coaching)
     overlay: bool = True
     hotkeys: bool = True

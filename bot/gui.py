@@ -223,7 +223,8 @@ class App(ctk.CTk):
         cols.pack(fill="x", pady=(4, 0))
         cols.grid_columnconfigure((0, 1), weight=1, uniform="c")
         groups = (("En combat", [("intangible", "Intouchable"), ("punish_tbag", "Furie si tu le t-bag"),
-                                 ("taunt", "T-bag après une vie prise"), ("learning", "Apprend tes habitudes")]),
+                                 ("taunt", "T-bag après une vie prise"), ("learning", "Apprend tes habitudes"),
+                                 ("projectiles", "Voit les projectiles (expérimental)")]),
                   ("Confort", [("auto_rematch", "Nouvelle partie automatique"), ("overlay", "Barre en jeu"),
                                ("hotkeys", "Raccourcis clavier")]))
         for c, (title, items) in enumerate(groups):

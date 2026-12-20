@@ -80,7 +80,8 @@ Ce que le plugin exporte pour chaque combattant : position, vitesse, orientation
 
 Limites actuelles du plugin :
 
-- Il n'exporte ni les projectiles ni la géométrie des maps. `stage.py` apprend donc la map en observant les persos.
+- Il n'exporte pas la géométrie des maps. `stage.py` apprend donc la map en observant les persos.
+- Projectiles (paquet version 3) : seulement si le bot met le bit `0x04` de `commands` (option expérimentale). Le plugin parcourt les articles 0 à 23 de chaque perso et exporte jusqu'à 4 objets par joueur qui ont une hitbox active (la plus grosse : centre, rayon, vitesse, dégâts).
 - La hurtbox est approximée par un rectangle.
 
 Recompiler le plugin demande Rust : `plugin\install_plugin.ps1 -Rebuild`.

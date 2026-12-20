@@ -78,7 +78,10 @@ def test_bot_never_starts_a_ground_move_that_cannot_reach():
         if move.startswith("dash"):
             continue            # coup en course : vérifié par l'espacement, pas d'ici
         d = 1 if opp.x >= 0 else -1
-        assert hc.will_connect(b.attacks, bot, opp, move, d, FLOOR), (move, opp)
+        # un aérien d'approche est vérifié depuis le point où le saut l'amène (12 unités plus loin)
+        lunge = Fighter(x=d * 12.0, facing=bot.facing)
+        assert (hc.will_connect(b.attacks, bot, opp, move, d, FLOOR)
+                or (move == "fair" and hc.will_connect(b.attacks, lunge, opp, move, d, FLOOR))), (move, opp)
         launched += 1
     assert launched > 50
 
